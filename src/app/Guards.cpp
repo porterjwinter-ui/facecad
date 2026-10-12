@@ -174,7 +174,9 @@ bool MainWindow::measureGuard(Guard& g, const fc::Body& body) const {
   try {
     const fc::Resolved a = body.resolve(g.a), b = body.resolve(g.b);
     if (a.conf == fc::Confidence::Lost || b.conf == fc::Confidence::Lost || a.shapes.empty() || b.shapes.empty()) return false;
-    BRepExtrema_DistShapeShape dist(a.one(), b.one());
+    // (Between parts where they stand: a part the fits have moved is
+    // measured where it is shown, not where it was modelled.)
+    BRepExtrema_DistShapeShape dist(placedCell(body, a.one()), placedCell(body, b.one()));
     dist.Perform();
     if (!dist.IsDone() || dist.NbSolution() < 1) return false;
     g.value = dist.Value();

@@ -906,6 +906,8 @@ void Viewport::rebuildUnguarded() {
   myAis.Nullify();
   myHasHover = false;
   myPartsValid = false;                // the bodies are worked out again for what is now on show
+  myMoves.clear();                     // and so is where the fits put them (ViewportParts.cpp)
+  myShownCell.Clear();
 
   refreshDatums();
   refreshOrigin();
@@ -932,6 +934,31 @@ void Viewport::rebuildUnguarded() {
         if (myBase || bodyVisible(id)) { bb.Add(c, part.shown); any = true; }
       shown = any ? TopoDS_Shape(c) : TopoDS_Shape();
     }
+    // Parts the fits have moved are shown where they stand: each such body
+    // goes in with a location on it, the rest as they are. (What the cursor
+    // finds on one is taken back to the model: asModelled().)
+    if (!shown.IsNull())
+      if (const std::vector<Moved> moves = movesNow(); !moves.empty()) {
+        BRep_Builder bb;
+        TopoDS_Compound c;
+        bb.MakeCompound(c);
+        for (const auto& [id, shape] : shownParts()) {
+          if (!myBase && !bodyVisible(id)) continue;
+          int at = -1;
+          for (std::size_t i = 0; i < moves.size(); ++i) if (moves[i].body == id) at = int(i);
+          if (at < 0) { bb.Add(c, shape); continue; }
+          const TopoDS_Shape moved = shape.Moved(moves[std::size_t(at)].by);
+          bb.Add(c, moved);
+          TopTools_IndexedMapOfShape cells;
+          TopExp::MapShapes(moved, TopAbs_FACE, cells);
+          TopExp::MapShapes(moved, TopAbs_EDGE, cells);
+          TopExp::MapShapes(moved, TopAbs_VERTEX, cells);
+          for (int i = 1; i <= cells.Extent(); ++i)
+            if (!myShownCell.IsBound(cells(i))) myShownCell.Bind(cells(i), at);
+        }
+        myMoves = moves;
+        shown = c;
+      }
     if (shown.IsNull()) { myAis.Nullify(); refreshMarks(); return; }
     myAis = new AIS_ColoredShape(shown);
     // A seam is where a round face closes on itself, not an edge of the part.
@@ -1122,7 +1149,7 @@ void Viewport::applyAppearances() {
     if (!a.valid())
       if (const Material* m = materialNamed(QString::fromStdString(myDoc.prop("material." + std::to_string(bid)))))
         a.colour = m->colour;
-    wear(shape, a);
+    wear(asShown(shape), a);
   }
   // The faces with looks of their own, by the hash each is kept under.
   std::map<std::uint64_t, Appearance> faceLooks;
@@ -1137,13 +1164,13 @@ void Viewport::applyAppearances() {
       const auto look = faceLooks.find(k.hash());
       if (look == faceLooks.end()) continue;
       const fc::Resolved r = shownBody().resolve(k);
-      if (r.conf != fc::Confidence::Lost && !r.shapes.empty()) wear(r.one(), look->second);
+      if (r.conf != fc::Confidence::Lost && !r.shapes.empty()) wear(asShown(r.one()), look->second);
     }
   if (myCycle) {
     // Each body its own colour, round a palette.
     static const char* const kPalette[] = {"#5b8def", "#e0705f", "#58c27d", "#e0b44f", "#a77ee8", "#4fc4cf", "#e07fb6", "#9aa86b"};
     int i = 0;
-    for (const auto& [bid, shape] : parts) cs->SetCustomColor(shape, occ(QColor(kPalette[i++ % 8])));
+    for (const auto& [bid, shape] : parts) cs->SetCustomColor(asShown(shape), occ(QColor(kPalette[i++ % 8])));
   }
 }
 
@@ -1165,7 +1192,10 @@ void Viewport::setBase(const fc::Body* base) {
   rebuildFromDocument();
 }
 
-void Viewport::setGhost(const TopoDS_Shape& result) {
+void Viewport::setGhost(const TopoDS_Shape& given) {
+  // (Beside parts the fits have moved, the bodies of the result that are
+  // theirs unchanged are shown where they stand, as the model under it is.)
+  const TopoDS_Shape result = asShown(given);
   if (!myGhost.IsNull()) myCtx->Remove(myGhost, Standard_False);
   myGhost.Nullify();
   if (!myGhostDiff.IsNull()) myCtx->Remove(myGhostDiff, Standard_False);
@@ -1301,7 +1331,7 @@ void Viewport::setGlow(const TopoDS_Shape& faces, const QColor& tint) {
   myGlow.Nullify();
   if (!faces.IsNull()) {
     const QColor acc = tint.isValid() ? tint : QColor(theme::kAccent);
-    myGlow = new AIS_Shape(faces);
+    myGlow = new AIS_Shape(asShown(faces));
     Graphic3d_MaterialAspect mat(Graphic3d_NameOfMaterial_UserDefined);
     mat.SetAmbientColor(Quantity_Color(0.10, 0.11, 0.13, Quantity_TOC_sRGB));
     mat.SetDiffuseColor(occ(acc));
@@ -1650,7 +1680,7 @@ bool Viewport::detect(double x, double y, fc::ElementKey& out, TopoDS_Shape& sha
       // A seam has no name: it is not an edge of the part, and the face
       // it runs across is what is under the cursor.
       fc::ElementKey named;
-      if (!shownBody().keyOf(s, named)) continue;
+      if (!shownBody().keyOf(asModelled(s), named)) continue;
       const bool behind = !occluder.IsNull() && !ofFront.Contains(s) &&
                           myCtx->MainSelector()->PickedData(i).Depth > faceDepth + depthSlack;
       if (s.ShapeType() == TopAbs_EDGE) {
@@ -1690,7 +1720,12 @@ bool Viewport::detect(double x, double y, fc::ElementKey& out, TopoDS_Shape& sha
   else if (!bestEdge.IsNull()) chosen = bestEdge;
   else chosen = bestVert;
   if (chosen.IsNull()) return false;
-  shape = chosen->Shape();
+  shape = asModelled(chosen->Shape());
+  // Where that is on the model as built: on a part the fits have moved, the
+  // point under the cursor taken back with it.
+  myDetectModel = myDetectPoint;
+  if (int at = 0; !myMoves.empty() && myShownCell.Find(chosen->Shape(), at) && at >= 0 && at < int(myMoves.size()))
+    myDetectModel.Transform(myMoves[std::size_t(at)].trsf.Inverted());
   {
     // On a mesh: the mesh whole, or the face group under the cursor for a
     // command that takes those.
@@ -1766,8 +1801,9 @@ void Viewport::refreshMarks() {
     bb.MakeCompound(faces);
     bb.MakeCompound(lines);
     bool anyFace = false, anyLine = false;
-    for (const TopoDS_Shape& s : shapes) {
-      if (s.IsNull()) continue;
+    for (const TopoDS_Shape& modelled : shapes) {
+      if (modelled.IsNull()) continue;
+      const TopoDS_Shape s = asShown(modelled);      // on a moved part: where it is shown
       if (s.ShapeType() == TopAbs_FACE) { bb.Add(faces, s); anyFace = true; }
       else { bb.Add(lines, s); anyLine = true; }
     }
@@ -1972,7 +2008,7 @@ std::vector<fc::ElementKey> Viewport::candidatesAt(double x, double y) {
     Handle(StdSelect_BRepOwner) b = Handle(StdSelect_BRepOwner)::DownCast(myCtx->MainSelector()->Picked(i));
     if (b.IsNull() || !b->HasShape() || b->Selectable() != myAis) continue;
     fc::ElementKey k;
-    if (!shownBody().keyOf(b->Shape(), k)) continue;
+    if (!shownBody().keyOf(asModelled(b->Shape()), k)) continue;
     if (std::find(out.begin(), out.end(), k) == out.end()) out.push_back(k);
     fc::ElementKey body;
     if (bodyOf(k, body) && std::find(out.begin(), out.end(), body) == out.end()) out.push_back(body);
@@ -2014,7 +2050,7 @@ std::vector<Viewport::Behind> Viewport::behindAt(double x, double y) {
       if (b.IsNull() || !b->HasShape() || b->Selectable() != myAis) continue;
       const TopoDS_Shape s = b->Shape();
       fc::ElementKey k;
-      if (!shownBody().keyOf(s, k)) continue;
+      if (!shownBody().keyOf(asModelled(s), k)) continue;
       bool cell = false;
       if (s.ShapeType() == TopAbs_FACE) {
         cell = faces;
@@ -2295,7 +2331,7 @@ std::vector<fc::ElementKey> Viewport::keysInBox(const QRectF& box, bool crossing
       if (!bodyVisible(b.id)) continue;
       bool all = true, some = false;
       for (TopExp_Explorer x(b.shape, TopAbs_FACE); x.More(); x.Next()) {
-        const int how = faceIn(TopoDS::Face(x.Current()));
+        const int how = faceIn(TopoDS::Face(asShown(x.Current())));
         if (how != 2) all = false;
         if (how > 0) some = true;
       }
@@ -2310,9 +2346,10 @@ std::vector<fc::ElementKey> Viewport::keysInBox(const QRectF& box, bool crossing
     const TopoDS_Shape& s = cells(i);
     if (!visible(s)) continue;
     int how = 0;
-    if (kind == TopAbs_FACE) how = faceIn(TopoDS::Face(s));
-    else if (kind == TopAbs_EDGE) how = edgeIn(TopoDS::Edge(s));
-    else how = box.contains(toScreen(BRep_Tool::Pnt(TopoDS::Vertex(s)))) ? 2 : 0;
+    const TopoDS_Shape on = asShown(s);        // where it is on screen: a moved part's own place
+    if (kind == TopAbs_FACE) how = faceIn(TopoDS::Face(on));
+    else if (kind == TopAbs_EDGE) how = edgeIn(TopoDS::Edge(on));
+    else how = box.contains(toScreen(BRep_Tool::Pnt(TopoDS::Vertex(on)))) ? 2 : 0;
     if (!keep(how)) continue;
     fc::ElementKey k;
     if (body.keyOf(s, k)) out.push_back(k);
@@ -2386,7 +2423,7 @@ bool Viewport::screenPointOf(const fc::ElementKey& k, QPointF& out) const {
   if (!refs::isCell(k)) return myPainter.profileCentre(k, out);
   const fc::Resolved r = shownBody().resolve(k);
   if (r.conf == fc::Confidence::Lost || r.shapes.empty()) return false;
-  const TopoDS_Shape s = r.one();
+  const TopoDS_Shape s = asShown(r.one());     // where it is on screen
   try {
     if (s.ShapeType() == TopAbs_FACE) {
       // A point ON the face: the middle of its parameter box, nudged inward
@@ -3017,6 +3054,7 @@ void Viewport::beginPlanePick() {
   if (myPlanePick) return;
   myPlanePick = true;
   clearSelection();
+  showPlacements();          // a sketch is made on the model where it was modelled
 
   // Sized to the model so they are visible without swamping it.
   double half = 50.0;
@@ -3122,6 +3160,10 @@ void Viewport::endPlanePick() {
   refreshCursor();
   myView->Invalidate();
   update();
+  // No plane was chosen after all (a sketch that begins shows the model as
+  // modelled by itself): the parts go back where the fits have them.
+  if (!myDoc.placements(true).empty())
+    QTimer::singleShot(0, this, [this] { if (!fc::Document::building()) showPlacements(); });
 }
 
 // ---------------------------------------------------------------- display

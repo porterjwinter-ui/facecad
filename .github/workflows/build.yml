@@ -98,10 +98,36 @@ jobs:
         run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-declarative mingw-w64-ucrt-x86_64-eigen3 mingw-w64-ucrt-x86_64-boost
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF -DCMAKE_CXX_FLAGS=-g1
           cmake --build build -- -k 0
       - name: Porting notes (to be removed)
         if: always()
-        run: find /ucrt64/share -name "CrankArm.brep" || true
+        run: |
+          pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gdb
+          cat > probe.cpp <<'EOF'
+          #include <BRepPrimAPI_MakeBox.hxx>
+          #include <BRepClass3d_SolidClassifier.hxx>
+          #include <cstdio>
+          int main() {
+            TopoDS_Shape b = BRepPrimAPI_MakeBox(10, 10, 10).Shape();
+            std::printf("box made\n"); std::fflush(stdout);
+            BRepClass3d_SolidClassifier c(b, gp_Pnt(5, 5, 5), 1e-7);
+            std::printf("state %d\n", int(c.State())); std::fflush(stdout);
+            return 0;
+          }
+          EOF
+          for std in gnu++17 gnu++23; do
+            echo "=== probe $std"
+            c++ -std=$std -O2 probe.cpp -I/ucrt64/include/opencascade -L/ucrt64/lib -lTKTopAlgo -lTKPrim -lTKBRep -lTKGeomAlgo -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel -o probe_$std.exe || true
+            ./probe_$std.exe || echo "probe exit $?"
+          done
+          for t in sweeppath document parts interop; do
+            echo "=== gdb $t"
+            arg=""
+            if [ $t = interop ]; then arg=/ucrt64/share/opencascade/data/occ; fi
+            gdb -batch -ex run -ex bt --args build/bin/test_$t.exe $arg > gdb_$t.txt 2>&1 || true
+            grep -n -A45 "received signal" gdb_$t.txt | head -110 || true
+            tail -4 gdb_$t.txt
+          done
       - name: Test
         run: ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"

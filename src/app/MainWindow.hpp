@@ -330,6 +330,45 @@ public:
   class GuardCard* guardCard() const { return myGuardCard; }
   void updateGuards();
 
+  // --- Fits.cpp ---------------------------------------------------------------
+  // Parts and the fits between them: placement as a layer over the model
+  // (Document's "parts and fits"). The window's share of it:
+  //
+  //  * the switch, "Assembled": a pill on the canvas while the design has a
+  //    fit, on or off at any place in the timeline;
+  //  * a fit's motion as a NUMBER on the model: a chip at the fit's reference
+  //    for each fit that is on and can move -- typed, or dragged sideways with
+  //    the parts following, outlined in the error colour where a limit holds
+  //    it;
+  //  * the clash lamp on the status line, "Clash · n", worked out after each
+  //    rebuild and each change of a fit's value: a click lights the parts
+  //    that run into each other.
+  void setAssembled(bool on);
+  class QPushButton* assembledPill() const { return myAssembledPill; }
+  struct FitValue {
+    fc::FeatureId fit = 0;
+    int     which = 0;          // 0 or 1, as FitInfo::value
+    bool    angle = false;      // degrees on the chip, not a length
+    bool    held = false;       // stopped at a limit
+    gp_Pnt  at;                 // where on screen's model it is shown
+    QString value, unit, tag;
+  };
+  const std::vector<FitValue>& fitValues() const { return myFitValues; }
+  class SizeChip* fitChip(std::size_t i) const { return i < myFitChips.size() ? myFitChips[i] : nullptr; }
+  // Type a fit's value: degrees for a turn, the design's unit for a slide.
+  bool applyFitValue(std::size_t index, const QString& text);
+  // The parts as they would stand at that value: shown, not kept.
+  bool previewFitValue(std::size_t index, const QString& text);
+  int  clashCount() const { return int(myClashes.size()); }
+  bool clashShown() const { return myClashShown; }
+  void showClash(bool on);
+  class QPushButton* clashLamp() const { return myClashLamp; }
+  // A model or another design from a file, as a part (the file is asked for
+  // when none is given).
+  bool insertPart(const QString& path = QString());
+  // Everything above, from the design as it stands.
+  void updateFits(bool clashes = true);
+
   // --- Views.cpp --------------------------------------------------------------
   // Two ways of seeing the rest of the design from where the work is. Both
   // are off unless asked for (Settings), and kept in Preferences.
@@ -590,6 +629,19 @@ private:
   void buildGuards();
   void placeGuards();
   bool measureGuard(Guard& g, const fc::Body& body) const;
+  // parts and fits (Fits.cpp)
+  class QPushButton* myAssembledPill = nullptr;
+  class QPushButton* myClashLamp = nullptr;
+  std::vector<fc::parts::Overlap> myClashes;
+  bool            myClashShown = false;
+  std::vector<FitValue> myFitValues;
+  std::vector<class SizeChip*> myFitChips;
+  void buildFits();
+  void placeFits();
+  void fitStepInfo(const fc::Feature& f, StepCard::Info& info) const;
+  // A face, edge or corner of `body` where its part stands (itself, when the
+  // design is shown as modelled or its part has not moved).
+  TopoDS_Shape placedCell(const fc::Body& body, const TopoDS_Shape& cell) const;
   // views (Views.cpp)
   QFrame*         myLaterPill = nullptr;
   QLabel*         myLaterText = nullptr;

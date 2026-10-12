@@ -127,6 +127,7 @@ void registerAll() {
   registerSurfaceCommands();
   registerFormCommands();
   registerMeshCommands();
+  registerPartsCommands();
 }
 
 }  // namespace cmd

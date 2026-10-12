@@ -804,6 +804,17 @@ int main() {
       z.read(pk, 2);
       check(pk[0] == 'P' && pk[1] == 'K', "and the 3MF is a zip");
     }
+    {
+      // A solid goes out closed: the points its faces share along an edge
+      // are one point each, not one for each face.
+      fc::mesh::TriMesh obj, mf;
+      const bool read = fc::mesh::readFile(file("a.obj"), obj) && fc::mesh::readFile(file("a.3mf"), mf);
+      const fc::mesh::Measure a = fc::mesh::measure(obj), b = fc::mesh::measure(mf);
+      check(read && a.closed && b.closed && a.pieces == 2 && b.pieces == 2 && std::fabs(a.volume - v) < 0.02 * v &&
+                std::fabs(b.volume - v) < 0.02 * v,
+            "the OBJ and the 3MF read back closed, two pieces of the bodies' volume (" + std::to_string(a.volume) + ", " +
+                std::to_string(b.volume) + " of " + std::to_string(v) + ")");
+    }
     check(exportSTL(file("a.stl"), d.body()), "STL export");
     {
       // The closed skins of a mesh file come out of the healing as solids,

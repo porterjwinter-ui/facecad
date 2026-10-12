@@ -44,6 +44,10 @@ add_executable(facecad
   CommandLine.cpp
   Views.cpp
   Guards.cpp
+  Fits.cpp
+  ViewportParts.cpp
+  SelfTestParts.cpp
+  commands/Parts.cpp
   Standards.cpp
   PathData.cpp
   Cursors.cpp

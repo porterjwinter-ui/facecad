@@ -504,11 +504,12 @@ SizeChip::SizeChip(QWidget* parent) : QFrame(parent) {
     return QString(
         "#sizeChip { background:%1; border:1px solid %2; border-radius:10px; }"
         "#sizeChip[editing=\"true\"] { border:2px solid %2; }"
+        "#sizeChip[warn=\"true\"] { border:2px solid %7; }"
         "QLineEdit { background:transparent; border:none; color:%3; font-family:'IBM Plex Mono','DejaVu Sans Mono',monospace;"
         " font-size:13px; padding:0; selection-background-color:%4; selection-color:%3; }"
         "QLabel { color:%5; font-size:11px; }"
         "QLabel#sizePrefix { color:%6; font-size:13px; }")
-        .arg(theme::kSurface, theme::kAccent, theme::kText, theme::kActiveHi, theme::kTextDim, theme::kAccentHi);
+        .arg(theme::kSurface, theme::kAccent, theme::kText, theme::kActiveHi, theme::kTextDim, theme::kAccentHi, theme::kError);
   });
   auto* col = new QVBoxLayout(this);
   col->setContentsMargins(9, 4, 9, 4);
@@ -560,8 +561,8 @@ SizeChip::SizeChip(QWidget* parent) : QFrame(parent) {
   new SheetFace(this, 10, [this](QWidget* w, face::Paint& p) {
     if (w != this) return true;
     const bool typing = myLine->hasFocus();
-    p.sheet["line"] = QString(theme::kAccent);
-    p.sheet["lineWidth"] = typing ? 2 : 1;
+    p.sheet["line"] = QString(myWarn ? theme::kError : theme::kAccent);
+    p.sheet["lineWidth"] = typing || myWarn ? 2 : 1;
     if (!myPrefix->isHidden()) p.label(myPrefix);
     if (typing) p.hole(p.of(myLine));
     else p.text(p.of(myLine), myLine->text(), theme::kText, 13, 400, Qt::AlignRight | Qt::AlignVCenter, face::Mono);
@@ -585,6 +586,15 @@ void SizeChip::setSize(const QString& prefix, const QString& value, const QStrin
   const int field = std::max(34, myLine->fontMetrics().horizontalAdvance(value) + 18);
   myLine->setFixedWidth(field);
   adjustSize();
+}
+
+void SizeChip::setWarn(bool on) {
+  if (myWarn == on) return;
+  myWarn = on;
+  setProperty("warn", on);
+  style()->unpolish(this);
+  style()->polish(this);
+  update();
 }
 
 QString SizeChip::value() const { return myValue; }
@@ -618,7 +628,8 @@ void SizeChip::drag(int pixels) {
   bool ok = false;
   const double from = myValue.toDouble(&ok);
   if (!ok) return;
-  const double v = std::max(1.0, std::round(from) + std::trunc(pixels / 6.0));
+  const double moved = std::round(from) + std::trunc(pixels / 6.0);
+  const double v = mySigned ? moved : std::max(1.0, moved);
   const QString t = QString::number(v, 'f', 0);
   if (t != myValue) emit edited(t);
 }
@@ -643,7 +654,8 @@ bool SizeChip::scrub(QEvent* e) {
     myScrubbing = true;
     const double step = (m->modifiers() & Qt::ShiftModifier) ? 0.1 : (m->modifiers() & Qt::ControlModifier) ? 5.0 : 1.0;
     // From the nearest whole step, so the figures passed are round ones.
-    const double v = std::max(step, std::round(myScrubFrom / step) * step + std::trunc(dx / 6.0) * step);
+    const double to = std::round(myScrubFrom / step) * step + std::trunc(dx / 6.0) * step;
+    const double v = mySigned ? to : std::max(step, to);
     const QString t = QString::number(v, 'f', step < 1 ? 1 : 0);
     if (t != myLine->text()) { myLine->setText(t); emit scrubbed(t); }
     return true;

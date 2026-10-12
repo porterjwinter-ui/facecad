@@ -337,7 +337,9 @@ void MainWindow::updateSizes() {
   TopoDS_Shape shape;
   if (!busy && keys.size() == 1 && refs::isCell(keys.front()) &&
       (keys.front().kind == fc::Kind::Face || keys.front().kind == fc::Kind::Edge) &&
-      myViewport->selectionShape(shape) && !shape.IsNull())
+      myViewport->selectionShape(shape) && !shape.IsNull() &&
+      // (Not on a part the fits have moved: its sizes are of where it was modelled.)
+      myViewport->shownPlacement(keys.front()).Form() == gp_Identity)
     fillSizes(keys.front(), shape);
 
   // One chip per size; the ones not needed are put away.
@@ -601,7 +603,8 @@ void MainWindow::updateAltMeasure() {
     TopoDS_Shape a, b;
     if (keys.size() == 1 && refs::isCell(keys.front()) && refs::isCell(over) && !(keys.front() == over) &&
         myViewport->selectionShape(a) && myViewport->shapeOf(over, b)) {
-      const Measurement m = measureShapes({a, b});
+      // (Between parts where they stand, as the canvas shows them.)
+      const Measurement m = measureShapes({myViewport->asShown(a), myViewport->asShown(b)});
       if (m.ok && m.hasLine) {
         // Just the figure: what it is between is on the screen already.
         const int colon = m.text.indexOf(": ");

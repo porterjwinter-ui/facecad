@@ -1,4 +1,5 @@
 #include "Interop.hpp"
+#include "MeshOps.hpp"
 #include "Watch.hpp"
 
 #include <BRepAdaptor_Surface.hxx>
@@ -368,6 +369,22 @@ std::vector<Mesh> meshOf(const TopoDS_Shape& s, double deflection) {
         if (rev) std::swap(b, c);
         m.t.push_back({base + a - 1, base + b - 1, base + c - 1});
       }
+    }
+    // Each face brought its own points, those along a shared edge twice
+    // over: left so, the OBJ or 3MF of a solid was open along every edge --
+    // not watertight to a slicer, and "Not closed" when it was read back.
+    // Joined as MeshOps joins them, and the triangles a joined pole leaves
+    // with two corners the same dropped.
+    if (!m.t.empty()) {
+      mesh::TriMesh joined;
+      for (const gp_Pnt& p : m.v) joined.v.push_back(p.XYZ());
+      for (const auto& t : m.t) joined.t.push_back(t);
+      mesh::weld(joined, 1e-7);
+      m.v.clear();
+      m.t.clear();
+      for (const gp_XYZ& p : joined.v) m.v.emplace_back(p);
+      for (const auto& t : joined.t)
+        if (t[0] != t[1] && t[1] != t[2] && t[0] != t[2]) m.t.push_back(t);
     }
     if (!m.t.empty()) out.push_back(std::move(m));
   }

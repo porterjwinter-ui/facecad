@@ -35,6 +35,9 @@ inline QString shownName(const QString& name) {
       {"Mesh Move", "Move"},
       {"Face Groups", "Group"},
       {"Mesh to Solid", "Convert"},
+      // parts and the fits between them
+      {"Part Fit", "Fit"},
+      {"Insert Part", "Insert"},
       // looking and checking
       {"Look At", "Look"},
       {"Home View", "Home"},

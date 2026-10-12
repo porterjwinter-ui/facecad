@@ -168,6 +168,13 @@ public:
   QString value() const;
   QString tag() const;
   bool editing() const;
+  // A number that may be nothing or less (where a fit has been moved to): the
+  // drag goes through zero instead of stopping above it.
+  void setSigned(bool on) { mySigned = on; }
+  // Outlined in the error colour: the number was asked for and not had (a
+  // fit stopped at its limit).
+  void setWarn(bool on);
+  bool warned() const { return myWarn; }
   // As if typed and Enter pressed.
   void type(const QString& text);
   // As if pressed and dragged `pixels` sideways and let go (for tests).
@@ -199,6 +206,7 @@ private:
   // A press that moves is a drag of the number; one that does not, a click
   // to type.
   bool       myPressed = false, myScrubbing = false;
+  bool       mySigned = false, myWarn = false;
   int        myPressX = 0;
   double     myScrubFrom = 0;
   QLabel*    myPrefix = nullptr;

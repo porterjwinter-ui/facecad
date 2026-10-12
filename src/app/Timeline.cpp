@@ -72,6 +72,8 @@ const char* Timeline::iconFor(fc::FeatureKind k) {
     case K::SurfaceEdit:     return "Stitch";
     case K::Form:            return "Sphere";
     case K::Mesh:            return "Mesh";
+    case K::Part:            return "Part";
+    case K::Fit:             return "Part Fit";
     case K::ConstructionPlane: return "Offset Plane";
     case K::ConstructionAxis:  return "Axis Through Two Points";
     case K::ConstructionPoint: return "Point at Vertex";

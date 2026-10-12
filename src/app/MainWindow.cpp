@@ -541,6 +541,13 @@ MainWindow::MainWindow() {
       if (!which.isEmpty()) p.box(p.of(myStatusDot), 4, which == "error" ? theme::kError : theme::kAccent);
       return true;
     }
+    if (w == myClashLamp && myClashLamp) {
+      // Parts that run into each other: the error colour, in both modes.
+      const QRect at = p.of(myClashLamp);
+      p.box(at, 9, myClashLamp->isChecked() ? "#b3261e" : "#fdeceb", "#b3261e");
+      p.text(at, myClashLamp->text(), myClashLamp->isChecked() ? "#ffffff" : "#7a1a14", 11, 600, Qt::AlignCenter);
+      return true;
+    }
     if (w == myPrintLamp) {
       // Amber on its own pale ground, in both light and dark.
       const QRect at = p.of(myPrintLamp);
@@ -980,6 +987,7 @@ MainWindow::MainWindow() {
   // A line that carries values with the command is read here, and run here.
   buildViews();
   buildGuards();
+  buildFits();
   mySearch->setReader([this](const QString& text) { return readLine(text); });
   mySearch->setFinder([this](const QString& text) { return findLine(text); });
   connect(mySearch, &CommandSearch::lineEntered, this, [this](const QString& text) { runLine(text); });
@@ -1959,7 +1967,7 @@ void MainWindow::buildModelBar() {
   struct Group { const char* panel; const char* caption; };
   std::map<QString, QMenu*> moreOf;
   for (const Group& grp : {Group{"CREATE", "Shape"}, Group{"MODIFY", "Refine"},
-                           Group{"CONSTRUCT", "Reference"}, Group{"INSPECT", "Check"}}) {
+                           Group{"CONSTRUCT", "Reference"}, Group{"INSPECT", "Check"}, Group{"PARTS", "Parts"}}) {
     T->beginGroup(grp.caption);
     auto* more = new QMenu(this);
     moreOf[grp.panel] = more;
@@ -3330,6 +3338,7 @@ void MainWindow::updateAssist() {
   updateSizes();
   updatePull();
   updateGaps();
+  updateFits(false);
   if (freeWas != !loose.empty() || freeH != myFree->wantedHeight()) placeFloating();
   else placeAssist();
 }
@@ -3343,6 +3352,7 @@ void MainWindow::placeAssist() {
   placeSizes();
   placeGaps();
   placeGuards();
+  placeFits();
   if (myMirrorPill && myMirrorPill->isVisibleTo(myViewport)) {
     const int left = myBrowser->isVisibleTo(myViewport) ? myBrowser->geometry().right() + 13 : 12;
     myMirrorPill->move(left, 12);
@@ -3424,6 +3434,7 @@ void MainWindow::showStepCard(fc::FeatureId id) {
   }
   if (f->kind == fc::FeatureKind::Sketch && f->sketch)
     info.rows.emplace_back("Curves", QString::number(f->sketch->entities().size()));
+  fitStepInfo(*f, info);       // a part or a fit: what it holds, how it moves (Fits.cpp)
   myStep->setInfo(info);
   QRect box = myStepBox;
   if (!box.isValid() || myStepWanted != id) {
@@ -3492,6 +3503,7 @@ void MainWindow::refreshAll() {
   updateMirror();
   updateAssist();
   updateGuards();
+  updateFits();
   refreshViews();
 }
 
@@ -4241,7 +4253,9 @@ void MainWindow::runMeasure() {
 
 void MainWindow::updateMeasure() {
   if (!myMeasuring || !myMeasureText) return;
-  const auto shapes = myViewport->selectedShapes();
+  auto shapes = myViewport->selectedShapes();
+  // (Between parts where they stand: what the fits have moved is measured where it is shown.)
+  for (TopoDS_Shape& s : shapes) s = myViewport->asShown(s);
   if (shapes.empty()) {
     myMeasureText->setText("Pick one or two");
     myViewport->setMeasureLine(false);
@@ -4353,9 +4367,12 @@ void MainWindow::runMassProperties() {
 }
 
 void MainWindow::runBoundingBox() {
-  if (myDoc.body().isNull()) { status("No body"); return; }
+  if (myDoc.body().isNull() && myDoc.body().meshes().empty()) { status("No body"); return; }
   Bnd_Box b;
-  BRepBndLib::Add(myDoc.body().shape(), b);
+  if (!myDoc.body().isNull()) BRepBndLib::Add(myDoc.body().shape(), b);
+  // The mesh bodies are part of the design's size: left out, a design of a
+  // box and a scan beside it was said to be as big as the box.
+  for (const auto& [id, part] : myDoc.body().meshes()) BRepBndLib::Add(part.shown, b);
   if (b.IsVoid()) { status("No extent"); return; }
   Standard_Real xm, ym, zm, xM, yM, zM;
   b.Get(xm, ym, zm, xM, yM, zM);
@@ -4398,9 +4415,12 @@ void MainWindow::runModelStatistics() {
   }
   int sketches = 0;
   for (const auto& f : myDoc.features()) if (f.kind == fc::FeatureKind::Sketch) ++sketches;
+  // (The mesh bodies are counted too, apart: they are bodies, and not solids.)
+  const int meshes = int(myDoc.body().meshes().size());
   status(QString("%1 features (%2 sketches), %3 bod%4, %5 faces")
              .arg(myDoc.features().size()).arg(sketches).arg(solids)
-             .arg(solids == 1 ? "y" : "ies").arg(faces));
+             .arg(solids == 1 ? "y" : "ies").arg(faces) +
+         (meshes ? QString(", %1 mesh%2").arg(meshes).arg(meshes == 1 ? "" : "es") : QString()));
 }
 
 void MainWindow::runSectionAnalysis() {

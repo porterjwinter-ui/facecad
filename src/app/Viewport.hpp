@@ -262,6 +262,35 @@ public:
   // The body a cell belongs to, as a body key; false when it is not a cell.
   bool bodyOf(const fc::ElementKey& cell, fc::ElementKey& body) const;
 
+  // --- parts where the fits put them ---------------------------------------
+  // The design's fits place its parts as a layer over the model (Document's
+  // "parts and fits"): the model, and every key, stays as modelled, and the
+  // canvas SHOWS each body moved by its part's placement. One object is still
+  // what is drawn and picked from: a moved body goes into it with a location,
+  // and what the cursor finds on it is taken back to the modelled cell before
+  // it is named -- so hover, a click and every key are of the model as built.
+  // Shown as modelled, whatever the fits say: with the switch off, in a
+  // sketch, while a plane is chosen, and while a modelling command runs (its
+  // preview is of the model, where it was modelled).
+  bool placing() const;
+  // A command that changes the placement itself (Part, Fit) keeps the parts
+  // where they stand while it runs; said before setBase().
+  void setBasePlaced(bool on) { myBasePlaced = on; }
+  // The placements have changed and nothing else (a fit's value, the switch,
+  // a fit previewed): the model is put where they now say. Nothing is done
+  // when they are as shown.
+  void showPlacements();
+  bool movedShown() const { return !myMoves.empty(); }
+  // What a body, or the body a face, edge or corner is on, is shown moved by.
+  gp_Trsf shownPlacement(fc::FeatureId body) const;
+  gp_Trsf shownPlacement(const fc::ElementKey& k) const;
+  // A cell, a body or a compound of them, of the model: as it is shown.
+  TopoDS_Shape asShown(const TopoDS_Shape& modelled) const;
+  // A cell of what is shown: the cell of the model it is.
+  TopoDS_Shape asModelled(const TopoDS_Shape& shownCell) const;
+  // Where on the MODEL the cursor last was (hoverPoint() is where on screen).
+  gp_Pnt hoverPointModelled() const { return myDetectModel; }
+
   // --- choosing a plane to sketch on -------------------------------------
   void beginPlanePick();
   void endPlanePick();
@@ -414,6 +443,14 @@ private:
   void   syncSelectionFromContext();
   bool   detect(double x, double y, fc::ElementKey& out, TopoDS_Shape& shape);
   gp_Pnt myDetectPoint;   // where on the model the last detect hit
+  gp_Pnt myDetectModel;   // the same, on the model as built (a moved part's own place)
+  // The bodies shown moved, each with what it is moved by; and which of them
+  // each cell of what is shown belongs to (an index into myMoves).
+  struct Moved { fc::FeatureId body = 0; TopLoc_Location by; gp_Trsf trsf; };
+  std::vector<Moved> myMoves;
+  NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> myShownCell;
+  bool   myBasePlaced = false;
+  std::vector<Moved> movesNow() const;
   bool   cubeAt(double x, double y);
   // The arrows round the view cube: 1 left, 2 right, 3 up, 4 down, 5 and 6
   // roll one way and the other; 0 none. A click turns the view an eighth.

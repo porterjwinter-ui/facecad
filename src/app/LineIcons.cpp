@@ -282,6 +282,14 @@ const Icon kIcons[] = {
     {"Insert DXF;Insert SVG;Insert Canvas;Insert Derive;Insert Mesh", "M12 4v11|M8 11l4 4 4-4|M5 19h14"},
     {"Appearance;Physical Material;Manage Materials", "O12 12 9 9|#M12 3c5 0 9 4 9 9s-4 9-9 9z"},
     {"Isolate", "O12 12 4 4|~O12 12 9 9"},
+    // --- parts and fits --------------------------------------------------------
+    // A part: bodies held as one. A fit: two parts set face to face. Assembled:
+    // one standing on the other. A clash: two that overlap, the overlap filled.
+    {"Part", "~R3 3 18 18 3|R6.5 6.5 6 6 1|R11.5 11.5 6 6 1"},
+    {"Part Fit", "R3 7 7 10 1.5|R14 7 7 10 1.5|M10 12h4|#O10 12 1.2 1.2|#O14 12 1.2 1.2"},
+    {"Assembled", "R4 12 16 8 1.5|R8 4 8 8 1.5"},
+    {"Clash", "R3 3 12 12 1.5|R9 9 12 12 1.5|#R9 9 6 6 0.5"},
+    {"Insert Part", "~R3 3 18 18 3|M12 7v8|M8.5 11.5l3.5 3.5 3.5-3.5"},
     // --- the window's own ----------------------------------------------------
     {"tl-begin", "M6 5v14|M19 6l-8 6 8 6z"},
     {"tl-prev", "M15 6l-7 6 7 6"},

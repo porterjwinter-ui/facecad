@@ -86,6 +86,7 @@ void MainWindow::updatePull() {
   const auto& keys = myViewport->selectionKeys();
   TopoDS_Shape shape;
   if (idle(*this) && keys.size() == 1 && refs::isCell(keys.front()) && keys.front().kind == fc::Kind::Face &&
+      myViewport->shownPlacement(keys.front()).Form() == gp_Identity &&      // (not on a part the fits have moved)
       myViewport->shapeOf(keys.front(), shape) && shape.ShapeType() == TopAbs_FACE) {
     try {
       if (BRepAdaptor_Surface(TopoDS::Face(shape)).GetType() == GeomAbs_Plane &&

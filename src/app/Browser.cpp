@@ -24,7 +24,7 @@
 
 namespace {
 enum Role { kType = Qt::UserRole, kId = Qt::UserRole + 1, kChip = Qt::UserRole + 2 };
-enum Type { Group = 0, Origin, Body, Sketch, Datums, Datum, Folder };
+enum Type { Group = 0, Origin, Body, Sketch, Datums, Datum, Folder, Part, Fit };
 
 // The tree draws its own fold arrows: a small chevron beside every row that
 // has rows under it, pointing right when folded and down when open. (Styled
@@ -151,6 +151,7 @@ Browser::Browser(fc::Document& doc, Viewport* vp, QWidget* parent)
   connect(myTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int) {
     const int type = it->data(0, kType).toInt();
     if (type == Sketch) emit editSketch(fc::FeatureId(it->data(0, kId).toULongLong()));
+    else if (type == Part || type == Fit) emit editStep(fc::FeatureId(it->data(0, kId).toULongLong()));
     else if (type == Body || type == Datum || type == Folder) rename(it);
   });
   // F2 renames the row that is selected, as it does everywhere.
@@ -267,6 +268,53 @@ void Browser::refresh() {
     }
   }
 
+  // Parts, each with its bodies under it, and the fits between them: what is
+  // off, and what a fit has to say ("lost"), beside its name.
+  {
+    const QString dot = QString::fromUtf8(" · ");
+    auto said = [](const std::string& note) {
+      return note == "Reference lost" ? QString("lost") : note == "Part is off" ? QString("part off")
+           : note == "Does not fit" ? QString("no fit") : note == "A body is gone" ? QString("body gone")
+           : QString::fromStdString(note).toLower();
+    };
+    const auto parts = myDoc.parts();
+    if (!parts.empty()) {
+      QTreeWidgetItem* g = group(QString("Parts (%1)").arg(parts.size()), "browser-folder");
+      for (const auto& p : parts) {
+        const QString state = !p.on ? dot + "off" : !p.note.empty() ? dot + said(p.note) : QString();
+        auto* it = new QTreeWidgetItem(g, QStringList{QString::fromStdString(p.name) + state});
+        it->setIcon(0, icons::get("Part", 16));
+        it->setData(0, kType, Part);
+        it->setData(0, kId, qulonglong(p.id));
+        it->setToolTip(0, "Double-click: edit");
+        for (fc::FeatureId b : p.bodies)
+          for (const auto& body : bodies) {
+            if (body.id != b) continue;
+            auto* child = new QTreeWidgetItem(it, QStringList{QString::fromStdString(body.name)});
+            child->setIcon(0, chip(b));
+            QColor c(QString::fromStdString(myDoc.prop("color." + std::to_string(b))));
+            child->setData(0, kChip, (c.isValid() ? c : theme::shape()).name());
+            child->setData(0, kType, Body);
+            child->setData(0, kId, qulonglong(b));
+            eye(child, myVp->bodyVisible(b));
+          }
+        it->setExpanded(true);
+      }
+    }
+    const auto fits = myDoc.fits();
+    if (!fits.empty()) {
+      QTreeWidgetItem* g = group(QString("Fits (%1)").arg(fits.size()), "browser-folder");
+      for (const auto& f : fits) {
+        const QString state = !f.on ? dot + "off" : !f.note.empty() ? dot + said(f.note) : QString();
+        auto* it = new QTreeWidgetItem(g, QStringList{QString::fromStdString(f.name) + state});
+        it->setIcon(0, icons::get("Part Fit", 16));
+        it->setData(0, kType, Fit);
+        it->setData(0, kId, qulonglong(f.id));
+        it->setToolTip(0, "Double-click: edit");
+      }
+    }
+  }
+
   QTreeWidgetItem* sketches = nullptr;
   for (const auto& f : myDoc.features()) {
     if (f.kind != fc::FeatureKind::Sketch) continue;
@@ -315,6 +363,7 @@ void Browser::onClicked(QTreeWidgetItem* it, int column) {
   if (!it) return;
   if (column == 1) { toggle(it); return; }
   if (it->data(0, kType).toInt() == Body) emit bodyPicked(fc::FeatureId(it->data(0, kId).toULongLong()));
+  else if (it->data(0, kType).toInt() == Part) emit partPicked(fc::FeatureId(it->data(0, kId).toULongLong()));
 }
 
 QStringList Browser::folders() const {

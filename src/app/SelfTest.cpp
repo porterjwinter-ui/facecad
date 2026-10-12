@@ -1,4 +1,5 @@
 #include "SelfTest.hpp"
+#include "SelfTestParts.hpp"
 
 #include "Browser.hpp"
 #include "Build.hpp"
@@ -6280,8 +6281,8 @@ int selfTest() {
       w.isolateSelection(true); pump(5);
       const bool alone = !vp.bodyVisible(mesh) && vp.bodyVisible(box);
       w.isolateSelection(false); vp.clearSelection(); pump(5);
-      note("Bounding Box: " + size.toStdString());
-      note("Statistics: " + counts.toStdString());
+      check(size.contains("100") && counts.contains("1 body") && counts.contains("1 mesh"),
+            "the mesh counts in the design's size and in its statistics: \"" + size.toStdString() + "\", \"" + counts.toStdString() + "\"");
       check(cut && both && alone && vp.bodyVisible(mesh) && mass.contains("faces") && !w.factsText().isEmpty(),
             "Measure, the analyses, a section view, Select All and Isolate all pass a mesh by; Properties gives its counts");
 
@@ -6629,6 +6630,13 @@ int selfTest() {
     w.newDesign(); pump(10);
   }
 
+  // Parts, and the fits that place them: a layer over the model (SelfTestParts.cpp).
+  if (section("parts and fits"))
+  {
+    selfTestParts(w, check);
+    w.newDesign(); pump(10);
+  }
+
   // The verdict, after everything that can fail has had its turn.
   std::printf("\n%s (%d failure%s)\n", failures ? "SELFTEST FAILED" : "SELFTEST PASSED",
               failures, failures == 1 ? "" : "s");
@@ -6659,6 +6667,11 @@ int selfShot(const char* dir) {
     std::printf("wrote %s\n", path.toLocal8Bit().constData());
   };
 
+  // "--shot DIR --only parts": the pictures of parts and fits, and no others.
+  if (const QStringList args = QCoreApplication::arguments(); args.contains("--only") && args.contains("parts")) {
+    selfShotParts(w, shot);
+    return 0;
+  }
   shot("empty");
   w.action("Create Sketch")->trigger();
   pump(80);
@@ -6930,5 +6943,9 @@ int selfShot(const char* dir) {
   w.beginGuard(cellAt(fc::Kind::Face, gp_Pnt(0, 15, 10)), cellAt(fc::Kind::Edge, gp_Pnt(40, 0, 10)));
   pump(80);
   shot("guard-field");
+  // Parts and fits: the Fit card, a fit's number on the model, the switch
+  // off, the tree, the clash lamp (SelfTestParts.cpp).
+  w.typeGuard(">= 1");            // (the field of the picture before, closed)
+  selfShotParts(w, shot);
   return 0;
 }

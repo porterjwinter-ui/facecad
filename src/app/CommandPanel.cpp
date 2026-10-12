@@ -17,6 +17,7 @@
 #include "Refs.hpp"
 #include "Units.hpp"
 #include "commands/Frames.hpp"
+#include "commands/PartPicks.hpp"
 #include "Theme.hpp"
 #include "Timeline.hpp"
 #include "Viewport.hpp"
@@ -1018,6 +1019,9 @@ void CommandPanel::onPick(bool hit, const fc::ElementKey& k, Qt::KeyboardModifie
     if (!r) return;
   }
   if (!hit) return;
+  // (Where on the model the click landed: a fit's reference is a place on
+  // what was picked, said by where it was clicked.)
+  cmd::parts::notePick(k, myVp->hoverPointModelled());
   if (!accepts(r->in, k)) {
     myErrorLabel->setText(QString("%1: %2").arg(r->in.label, describe(r->in.accepts)));
     myErrorLabel->show();
@@ -1457,8 +1461,11 @@ void CommandPanel::refresh() {
   const bool datum = myDef && myDef->where.panel == "CONSTRUCT";
   // In the colour of what the command will do to the model (previewTint()).
   myVp->setGhostTint(previewTint());
-  TopoDS_Shape ghost = myPreviewOk && !datum && !myDoc.body().isNull() ? myDoc.body().shape() : TopoDS_Shape();
-  if (myPreviewOk && !datum) {
+  // A part or a fit changes where parts stand and nothing of the model: its
+  // preview is the parts themselves, where they would stand.
+  const bool layer = cmd::parts::placesParts(myHandleDef);
+  TopoDS_Shape ghost = myPreviewOk && !datum && !layer && !myDoc.body().isNull() ? myDoc.body().shape() : TopoDS_Shape();
+  if (myPreviewOk && !datum && !layer) {
     // A step on mesh bodies is previewed by the mesh bodies as they would
     // be, beside the exact ones: the exact shape alone would show nothing
     // changing. (A mesh no step has touched is the very same mesh as before.)
@@ -1479,6 +1486,7 @@ void CommandPanel::refresh() {
     }
   }
   myVp->setGhost(ghost);
+  if (layer) myVp->showPlacements();
   myVp->refreshDatums();
   myErrorLabel->setText(myError);
   myErrorLabel->setVisible(!myError.isEmpty());
@@ -1520,6 +1528,8 @@ void CommandPanel::start(const cmd::Def& def) {
     }
 
   sortExtras();
+  cmd::parts::forgetPicks();
+  myVp->setBasePlaced(cmd::parts::placesParts(&def));
   myVp->setBase(&myBase);
   myVp->setPickHandler([this](bool hit, const fc::ElementKey& k, Qt::KeyboardModifiers m) {
     onPick(hit, k, m);
@@ -1748,6 +1758,8 @@ bool CommandPanel::edit(fc::FeatureId id) {
   syncArgs(QString());
   sortExtras();
 
+  cmd::parts::forgetPicks();
+  myVp->setBasePlaced(cmd::parts::placesParts(def));
   myVp->setBase(&myBase);
   myVp->setPickHandler([this](bool hit, const fc::ElementKey& k, Qt::KeyboardModifiers m) {
     onPick(hit, k, m);
@@ -1778,6 +1790,8 @@ void CommandPanel::close(bool committed, const QString& what) {
   myClosedOn = myEditing;
   myEditing = 0;
   myVp->setHandles({});
+  myVp->setBasePlaced(false);
+  cmd::parts::forgetPicks();
   myVp->setBase(nullptr);        // back to the document's own body
   myBase = fc::Body();
   hide();

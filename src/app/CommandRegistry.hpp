@@ -268,6 +268,7 @@ void registerInspectCommands();
 void registerSurfaceCommands();
 void registerFormCommands();       // commands/Form.cpp:       subdivision cages    // commands/Surface.cpp:    surface bodies    // commands/Inspect.cpp:    Measure, Section Analysis ...
 void registerMeshCommands();       // commands/Mesh.cpp:       mesh bodies
+void registerPartsCommands();      // commands/Parts.cpp:      parts, and the fits between them
 void registerAll();
 
 }  // namespace cmd
