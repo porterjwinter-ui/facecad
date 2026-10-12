@@ -6193,8 +6193,10 @@ int selfTest() {
           panel.cancel(); pump(2);
         }
       }
-      // Taking a body out of the design is not modelling: that one may.
+      // Taking a body out of the design, or putting one in a part, is not
+      // modelling: those two may.
       took.removeAll("modify.remove");
+      took.removeAll("parts.part");
       check(tried > 5 && took.isEmpty() && stateOf(doc) == was,
             std::to_string(tried) + " commands for exact bodies given the mesh: none goes ahead on it (" + took.join(", ").toStdString() + ")");
       check(wordy.isEmpty(), "and what they say of it is a few words (" + std::to_string(wordy.size()) + " say more)");
