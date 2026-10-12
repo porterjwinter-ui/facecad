@@ -12,6 +12,7 @@
 #include "MainWindow.hpp"
 #include "Refs.hpp"
 #include "Timeline.hpp"
+#include "Toolbar.hpp"
 #include "Viewport.hpp"
 
 #include "Serialize.hpp"
@@ -134,6 +135,11 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
           "\"part\" and \"fit\" are words of the command line");
     QAction* a = w.action("Part Fit");
     check(a && a->text() == "Fit" && w.action("Part") && w.action("Assembled"), "on the bar they are Part, Fit and Assembled");
+    w.modelBar()->showPage("Parts");
+    pump(20);
+    check(w.modelBar()->pages().contains("Parts") && w.modelBar()->button("Part") && w.modelBar()->button("Fit") &&
+              w.modelBar()->button("Assembled"),
+          "on a page of their own, Parts");
   }
 
   // ---- parts, through the card
@@ -253,6 +259,14 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
   pump(30);
   check(vp.movedShown(), "and with it closed the parts stand fitted again");
 
+  // ---- so does a sketch: its plane is chosen on the model as modelled
+  w.startSketch();
+  pump(40);
+  check(vp.pickingPlane() && !vp.movedShown(), "choosing a plane to sketch on: the model is where it was modelled");
+  vp.endPlanePick();
+  pump(60);
+  check(!vp.pickingPlane() && vp.movedShown(), "no plane chosen after all: the parts stand fitted again");
+
   // ---- motion: the fit reopened, allowed to turn; a number on the model
   w.editFeature(fit);
   check(panel.running() && panel.args().picks("a").size() == 1 && panel.args().pick("a") == top && panel.args().pick("b") == under &&
@@ -290,6 +304,13 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
     check(w.fitChip(0)->value() == "90" && doc.lastRebuiltFrom() == doc.features().size() && modelSpansX(doc, 0, 60),
           "the chip says 90, and nothing of the model was built again for it");
   }
+  w.doUndo();
+  pump(40);
+  check(w.fitChip(0)->value() == "0" && std::fabs(gp_Vec(axis, before).Angle(gp_Vec(axis, shown(60, 5, 0)))) < 1e-9,
+        "undone: at 0 again, on the chip and on the model");
+  w.doRedo();
+  pump(40);
+  check(w.fitChip(0)->value() == "90", "and done again: 90");
   // Dragged: the parts follow, and the design is as it was until it is let go.
   {
     const bool looked = w.previewFitValue(0, "30");
@@ -402,6 +423,40 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
     QFile::remove(path);
   }
   check(std::fabs(volumeOf(doc) - volume) < 1e-9 && modelSpansX(doc, 0, 60), "after all of it the model is as it was built");
+
+  // ---- the references clicked on the model, as a person picks them
+  {
+    twoBoxes(w);
+    const fc::FeatureId b1 = bodyFrom(doc, 0), b2 = bodyFrom(doc, 50);
+    const fc::FeatureId p1 = makePart(w, b1, "Base"), p2 = makePart(w, b2, "Block");
+    const fc::ElementKey onBase = faceAt(doc, gp_Pnt(10, 10, 20)), onBlock = faceAt(doc, gp_Pnt(55, 5, 10));
+    w.runCommand("parts.fit");
+    QPointF pa, pb;
+    const bool seen = vp.screenPointOf(onBase, pa) && vp.screenPointOf(onBlock, pb);
+    vp.clickAt(pa.x(), pa.y());
+    pump(30);
+    check(seen && panel.args().pick("a") == onBase && panel.focusedInput() == "b", "a click on the base's top is A, and B is asked for next");
+    vp.clickAt(pb.x(), pb.y());
+    pump(60);
+    panel.flush();
+    const gp_Pnt stands = gp_Pnt(55, 5, 10).Transformed(vp.shownPlacement(b2));
+    const gp_Pnt far = gp_Pnt(55, 5, 0).Transformed(vp.shownPlacement(b2));
+    check(panel.args().pick("b") == onBlock && panel.previewOk() && at(stands, 10, 10, 20) && at(far, 10, 10, 30),
+          "a click on the block's top is B: face to face, the block turned over onto the base " + said(far));
+    // Picked again on the part where it is now shown: still the model's face.
+    QPointF again;
+    fc::ElementKey got;
+    const fc::ElementKey side = faceAt(doc, gp_Pnt(60, 5, 5));
+    const bool there = vp.screenPointOf(side, again);
+    check(there && (!vp.pickAt(again.x(), again.y(), got) || refs::isCell(got)), "the moved block still answers the cursor while the card is open");
+    panel.setFlag("flip", false);
+    panel.flush();
+    const gp_Pnt through = gp_Pnt(55, 5, 0).Transformed(vp.shownPlacement(b2));
+    check(panel.previewOk() && at(through, 10, 10, 10), "Flip off: the two faces the same way round, the block inside the base " + said(through));
+    panel.cancel();
+    pump(30);
+    check(doc.fits().empty() && !vp.movedShown() && p1 && p2, "cancelled: no fit, and nothing moved");
+  }
 }
 
 void selfShotParts(MainWindow& w, const std::function<void(const char*)>& shot) {
@@ -412,6 +467,7 @@ void selfShotParts(MainWindow& w, const std::function<void(const char*)>& shot) 
   twoBoxes(w);
   const fc::FeatureId base = makePart(w, bodyFrom(doc, 0), "Base"), block = makePart(w, bodyFrom(doc, 50), "Block");
   (void)base; (void)block;
+  w.modelBar()->showPage("Parts");
   vp.fitAll();
   pump(60);
   shot("parts-as-modelled");
@@ -422,6 +478,7 @@ void selfShotParts(MainWindow& w, const std::function<void(const char*)>& shot) 
   panel.setChoice("motion", 2);
   panel.setFlag("limits", true);
   panel.flush();
+  vp.fitAll();
   pump(120);
   shot("fit-card");
   panel.setFlag("limits", false);
@@ -447,9 +504,11 @@ void selfShotParts(MainWindow& w, const std::function<void(const char*)>& shot) 
   shot("parts-tree");
   // The switch off: as modelled.
   w.setAssembled(false);
+  vp.fitAll();
   pump(100);
   shot("assembled-off");
   w.setAssembled(true);
+  vp.fitAll();
   pump(60);
   // The clash lamp, lit.
   w.editFeature(fit);

@@ -29,11 +29,7 @@ jobs:
       - name: Build
         run: |
           micromamba run -n facecad cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
-          micromamba run -n facecad cmake --build build -- -k 0
-      - name: Porting notes (to be removed)
-        if: always()
-        run: |
-          micromamba list -n facecad "occt|qt6-main|eigen|libcxx|clang|gxx" || true
+          micromamba run -n facecad cmake --build build
       - name: Test
         run: micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 
@@ -51,10 +47,7 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
-          cmake --build build -- -k 0
-      - name: Porting notes (to be removed)
-        if: always()
-        run: find /usr/share -name "CrankArm.brep" || true
+          cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 
@@ -73,16 +66,12 @@ jobs:
       - name: Build
         run: |
           micromamba run -n facecad cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
-          micromamba run -n facecad cmake --build build -- -k 0
-      - name: Porting notes (to be removed)
-        if: always()
-        run: |
-          micromamba list -n facecad "occt|qt6-main|eigen|libcxx|clang|gxx" || true
+          micromamba run -n facecad cmake --build build
       - name: Test
         run: micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 
   windows:
-    name: Windows (MSYS2 UCRT64)
+    name: Windows (MSYS2 CLANG64)
     runs-on: windows-latest
     defaults:
       run:
@@ -92,84 +81,6 @@ jobs:
       # MSYS2 itself, brought up to date; the packages are installed by the README's command below.
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: UCRT64
-          update: true
-      - name: Packages
-        run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-declarative mingw-w64-ucrt-x86_64-eigen3 mingw-w64-ucrt-x86_64-boost
-      - name: Build
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF -DCMAKE_CXX_FLAGS=-g1
-          cmake --build build -- -k 0
-      - name: Porting notes (to be removed)
-        if: always()
-        run: |
-          pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gdb
-          cat > probe.cpp <<'EOF'
-          #include <BRepPrimAPI_MakeBox.hxx>
-          #include <BRepAlgoAPI_Fuse.hxx>
-          #include <BRepClass3d_SolidClassifier.hxx>
-          #include <BRepAdaptor_Curve.hxx>
-          #include <GeomAdaptor_Curve.hxx>
-          #include <Geom_Line.hxx>
-          #include <Extrema_ExtCC.hxx>
-          #include <TopExp_Explorer.hxx>
-          #include <TopoDS.hxx>
-          #include <OSD.hxx>
-          #include <Precision.hxx>
-          #include <cstdio>
-          #include <cstring>
-          int main(int argc, char** argv) {
-            setvbuf(stdout, nullptr, _IONBF, 0);
-            if (argc > 1 && !std::strcmp(argv[1], "signals")) OSD::SetSignal(Standard_False);
-            TopoDS_Shape box = BRepPrimAPI_MakeBox(40, 30, 20).Shape();
-            {
-              GeomAdaptor_Curve a(new Geom_Line(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 0, 10), b(new Geom_Line(gp_Pnt(5, -3, 2), gp_Dir(0, 1, 0)), 0, 10);
-              Extrema_ExtCC x(a, b, 0, 10, 0, 10);
-              std::printf("line-line done %d\n", int(x.IsDone()));
-            }
-            {
-              TopExp_Explorer e(box, TopAbs_EDGE);
-              BRepAdaptor_Curve c(TopoDS::Edge(e.Current()));
-              GeomAdaptor_Curve l;
-              l.Load(new Geom_Line(gp_Pnt(5, -3, 2), gp_Dir(0, 1, 0)), -Precision::PConfusion(), 1e100);
-              Extrema_ExtCC x(c, l, c.FirstParameter(), c.LastParameter(), l.FirstParameter(), l.LastParameter());
-              std::printf("edge-line done %d\n", int(x.IsDone()));
-            }
-            TopoDS_Shape s = BRepAlgoAPI_Fuse(box, BRepPrimAPI_MakeBox(gp_Pnt(10, -5, 15), 20, 10, 10).Shape()).Shape();
-            int in = 0, n = 0;
-            for (int i = 0; i < 12; ++i) for (int j = 0; j < 12; ++j) for (int k = 0; k < 8; ++k) {
-              BRepClass3d_SolidClassifier c(s, gp_Pnt(-3 + 4.1 * i, -7 + 3.7 * j, -2 + 3.9 * k), 1e-7);
-              in += c.State() == TopAbs_IN; ++n;
-            }
-            std::printf("classified %d, %d inside\n", n, in);
-            return 0;
-          }
-          EOF
-          echo "=== probe gnu++17"
-          c++ -std=gnu++17 -O2 probe.cpp -I/ucrt64/include/opencascade -L/ucrt64/lib -lTKBO -lTKTopAlgo -lTKPrim -lTKBRep -lTKGeomAlgo -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel -o probe17.exe || true
-          ./probe17.exe || echo "probe exit $?"
-          ./probe17.exe signals || echo "probe exit $?"
-          echo "=== probe gnu++23, as the tests are built"
-          c++ -std=gnu++23 -O3 -DNDEBUG -DOCC_CONVERT_SIGNALS -DNOMINMAX -D_USE_MATH_DEFINES -include src/WindowsNames.hpp probe.cpp -I/ucrt64/include/opencascade -L/ucrt64/lib -lTKBO -lTKTopAlgo -lTKPrim -lTKBRep -lTKGeomAlgo -lTKGeomBase -lTKG3d -lTKG2d -lTKMath -lTKernel -o probe23.exe || true
-          ./probe23.exe || echo "probe exit $?"
-          ./probe23.exe signals || echo "probe exit $?"
-          echo "=== gdb sweeppath"
-          gdb -batch -ex run -ex bt -ex "x/4i \$pc" -ex "info registers" --args build/bin/test_sweeppath.exe > gdb.txt 2>&1 || true
-          grep -n -A60 "received signal" gdb.txt | head -90 || true
-      - name: Test
-        run: ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
-
-  # Porting only, to be removed: the same on MSYS2's other compiler.
-  windows-clang:
-    name: Windows trial (MSYS2 CLANG64)
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: msys2 {0}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
-        with:
           msystem: CLANG64
           update: true
       - name: Packages
@@ -177,6 +88,6 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
-          cmake --build build -- -k 0
+          cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"

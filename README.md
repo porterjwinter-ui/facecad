@@ -82,17 +82,21 @@ The program is then `build/src/app/facecad`.
 
 ### Windows
 
-In an [MSYS2](https://www.msys2.org) **UCRT64** shell:
+In an [MSYS2](https://www.msys2.org) **CLANG64** shell:
 
 ```bash
-pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-declarative mingw-w64-ucrt-x86_64-eigen3 mingw-w64-ucrt-x86_64-boost
+pacman -S --needed --noconfirm mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja mingw-w64-clang-x86_64-opencascade mingw-w64-clang-x86_64-qt6-base mingw-w64-clang-x86_64-qt6-declarative mingw-w64-clang-x86_64-eigen3 mingw-w64-clang-x86_64-boost
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
 cmake --build build
 ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 ```
 
-The program is then `build/bin/facecad.exe`; run it from the UCRT64 shell, or
-with `C:\msys64\ucrt64\bin` on the `PATH`.
+The program is then `build/bin/facecad.exe`; run it from the CLANG64 shell, or
+with `C:\msys64\clang64\bin` on the `PATH`.
+
+(Not UCRT64 for now. It builds there too, but MSYS2's UCRT64 package of
+OpenCASCADE 7.9.3 crashes when asked whether a point is inside a solid, and
+four of the tests crash with it.)
 
 ## The tests
 

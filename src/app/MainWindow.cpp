@@ -3215,11 +3215,13 @@ void MainWindow::updateAssist() {
     if (profiles) add({"Extrude", "Revolve"});
     if (faces)    add({"Create Sketch", "Press Pull", "Shell", "Look At"});
     if (edges)    add({"Fillet", "Chamfer"});
-    if (bodies)   add({"Shell", "Appearance"});
+    if (bodies)   add({"Shell", "Appearance", "Part"});
     // Two things of the model: the distance between them can be pinned.
     {
       const auto& keys = myViewport->selectionKeys();
       if (keys.size() == 2 && refs::isCell(keys[0]) && refs::isCell(keys[1])) add({"Guard"});
+      // ...and, in a design that has parts, the two can be the references of a fit.
+      if (keys.size() == 2 && refs::isCell(keys[0]) && refs::isCell(keys[1]) && !myDoc.parts().empty()) add({"Part Fit"});
     }
     if (!tools.isEmpty()) tools << myMoreAct;
   }
