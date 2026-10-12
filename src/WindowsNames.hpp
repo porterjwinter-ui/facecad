@@ -1,6 +1,6 @@
-// Windows only. The build puts this in front of every source file there (the
-// top CMakeLists.txt, "-include"); nothing includes it by name, and on Linux
-// and macOS it is never read.
+// Windows only. The build puts this in front of every source file there that
+// uses OpenCASCADE (the top CMakeLists.txt, "-include"); nothing includes it
+// by name, and on Linux and macOS it is never read.
 //
 // <windows.h> makes macros of ordinary words -- near, far, small, min, max --
 // and OpenCASCADE's headers bring <windows.h> into nearly every file. The code

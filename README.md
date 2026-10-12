@@ -32,60 +32,78 @@ It is under heavy development. The file format is not yet stable.
 
 ## Building
 
-You need a C++23 compiler, CMake 3.24 or newer, Ninja, OpenCASCADE 7.8 or
-newer, Qt 6.5 or newer (Base and Declarative), Eigen 3 and the Boost headers.
-The commands below are the ones the build workflow of this repository runs on
-each platform (see the badge above for whether each currently passes).
+You need a C++23 compiler, CMake 3.24 or newer, Ninja, OpenCASCADE 7.8 or 7.9
+(8 is not supported yet), Qt 6.5 or newer (Base and Declarative), Eigen 3 and
+the Boost headers.
 
-### Linux (any distribution) and macOS
+The commands below are the ones CI runs: the build workflow of this repository
+runs them, character for character, on each platform at every push. The badge
+above says whether they pass. The last line of each runs the tests.
+
+### Linux (any distribution)
 
 With [micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html)
-(or `conda` / `mamba`, same arguments), which brings the same versions of
-everything on both systems:
+(or `conda` / `mamba`, same arguments):
 
 ```bash
-micromamba create -y -n facecad -c conda-forge cxx-compiler cmake ninja occt qt6-main eigen libboost-headers
+micromamba create -y -n facecad -c conda-forge cxx-compiler cmake ninja occt=7.9 qt6-main eigen libboost-headers libgl-devel libegl-devel
 micromamba run -n facecad cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
 micromamba run -n facecad cmake --build build
+micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 ```
 
-On Linux add `libgl-devel libegl-devel` to the first line (the OpenGL headers
-Qt asks for). The program is then `build/src/app/facecad`.
+The program is then `build/src/app/facecad`.
 
-### Linux, with the distribution's own packages (Fedora 42 or newer)
+### Linux, with Fedora's own packages
 
 ```bash
-sudo dnf install gcc-c++ cmake ninja-build opencascade-devel qt6-qtbase-devel qt6-qtdeclarative-devel eigen3-devel boost-devel
+sudo dnf install -y gcc-c++ cmake ninja-build opencascade-devel qt6-qtbase-devel qt6-qtdeclarative-devel eigen3-devel boost-devel
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
 cmake --build build
+ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 ```
 
-(Distributions that still ship OpenCASCADE 7.6 or 7.7 - Ubuntu 24.04 and
-Debian 12 among them - are too old for this: use the micromamba recipe.)
+CI does this on the current Fedora release. (Distributions that ship an
+OpenCASCADE older than 7.8 - Ubuntu 24.04 and Debian 12 among them - or one
+newer than 7.9 need the micromamba recipe above.)
+
+### macOS
+
+With micromamba, as on Linux:
+
+```bash
+micromamba create -y -n facecad -c conda-forge cxx-compiler cmake ninja occt=7.9 qt6-main eigen libboost-headers
+micromamba run -n facecad cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
+micromamba run -n facecad cmake --build build
+micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
+```
+
+The program is then `build/src/app/facecad`.
 
 ### Windows
 
 In an [MSYS2](https://www.msys2.org) **UCRT64** shell:
 
 ```bash
-pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-declarative mingw-w64-ucrt-x86_64-eigen3 mingw-w64-ucrt-x86_64-boost
+pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-declarative mingw-w64-ucrt-x86_64-eigen3 mingw-w64-ucrt-x86_64-boost
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
 cmake --build build
+ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 ```
 
 The program is then `build/bin/facecad.exe`; run it from the UCRT64 shell, or
 with `C:\msys64\ucrt64\bin` on the `PATH`.
 
-## Running the tests
+## The tests
 
-```bash
-ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
-```
+The test line leaves out the long ones (`stress`, `review` and `thread` take
+minutes each; drop their names from `-E` to run them) and the end-to-end test
+of the interface (`ui`). That one drives the real window on a private X
+display and so runs on Linux only:
+`gate/headless.sh build/src/app/facecad --selftest`.
 
-The names left out are the long ones (`stress`, `review`, `thread` take
-minutes each) and the end-to-end test of the interface (`ui`), which drives the
-real window on a private X display through `gate/headless.sh` and so runs on
-Linux only: `gate/headless.sh build/src/app/facecad --selftest`.
+On macOS and Windows a feature that overruns the kernel's time limit is asked
+to stop, as on Linux, but is not forced to: see `src/kernel/Document.cpp`.
 
 ## Layout
 

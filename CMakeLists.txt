@@ -53,6 +53,11 @@ else()
   if(OpenCASCADE_VERSION VERSION_LESS 7.8)
     message(FATAL_ERROR "OpenCASCADE ${OpenCASCADE_VERSION} found; 7.8 or newer is needed")
   endif()
+  # 8.0 took out what the kernel's time limit is built on (an exception thrown
+  # from a signal, Standard_Failure::Jump) and renamed more besides. Not yet.
+  if(NOT OpenCASCADE_VERSION VERSION_LESS 8.0)
+    message(FATAL_ERROR "OpenCASCADE ${OpenCASCADE_VERSION} found; 7.8 or 7.9 is needed (8 is not supported yet)")
+  endif()
   target_include_directories(occt INTERFACE ${OpenCASCADE_INCLUDE_DIR})
   target_link_directories(occt INTERFACE ${OpenCASCADE_LIBRARY_DIR})
   target_link_libraries(occt INTERFACE ${OCCT_LIBS})
@@ -75,16 +80,17 @@ else()
   if(WIN32)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-    # <windows.h>, which OpenCASCADE's headers bring into nearly every file,
-    # makes macros of near, far, small, min and max -- all names here. One
-    # header read in front of every source file gives them back
-    # (src/WindowsNames.hpp says how). And M_PI and its like are asked for,
-    # which Microsoft's <cmath> keeps back otherwise.
+    # <windows.h>, which OpenCASCADE's headers bring into every file that
+    # reads them, makes macros of near, far, small, min and max -- all names
+    # here. One header read in front of each of those files gives them back
+    # (src/WindowsNames.hpp says how). It goes with OpenCASCADE: the sketch
+    # solver, which never sees <windows.h>, is left alone. And M_PI and its
+    # like are asked for, which Microsoft's <cmath> keeps back otherwise.
     add_compile_definitions(NOMINMAX _USE_MATH_DEFINES)
     if(MSVC)
-      add_compile_options("/FI${CMAKE_SOURCE_DIR}/src/WindowsNames.hpp")
+      target_compile_options(occt INTERFACE "/FI${CMAKE_SOURCE_DIR}/src/WindowsNames.hpp")
     else()
-      add_compile_options("SHELL:-include \"${CMAKE_SOURCE_DIR}/src/WindowsNames.hpp\"")
+      target_compile_options(occt INTERFACE "SHELL:-include \"${CMAKE_SOURCE_DIR}/src/WindowsNames.hpp\"")
     endif()
   endif()
   # conda-forge's clang on macOS marks as unavailable whatever its own libc++

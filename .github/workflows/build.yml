@@ -25,7 +25,7 @@ jobs:
       # micromamba itself; the environment is made by the README's command below.
       - uses: mamba-org/setup-micromamba@v2
       - name: Packages
-        run: micromamba create -y -n facecad -c conda-forge cxx-compiler cmake ninja occt qt6-main eigen libboost-headers libgl-devel libegl-devel
+        run: micromamba create -y -n facecad -c conda-forge cxx-compiler cmake ninja occt=7.9 qt6-main eigen libboost-headers libgl-devel libegl-devel
       - name: Build
         run: |
           micromamba run -n facecad cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
@@ -33,8 +33,7 @@ jobs:
       - name: Porting notes (to be removed)
         if: always()
         run: |
-          find "$HOME/micromamba/envs/facecad" -name "CrankArm.brep" || true
-          grep -E "CMAKE_CXX_COMPILER:|CMAKE_EXE_LINKER_FLAGS:|OpenCASCADE_DIR|Qt6_DIR" build/CMakeCache.txt || true
+          micromamba list -n facecad "occt|qt6-main|eigen|libcxx|clang|gxx" || true
       - name: Test
         run: micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 
@@ -70,7 +69,7 @@ jobs:
       # micromamba itself; the environment is made by the README's command below.
       - uses: mamba-org/setup-micromamba@v2
       - name: Packages
-        run: micromamba create -y -n facecad -c conda-forge cxx-compiler cmake ninja occt qt6-main eigen libboost-headers
+        run: micromamba create -y -n facecad -c conda-forge cxx-compiler cmake ninja occt=7.9 qt6-main eigen libboost-headers
       - name: Build
         run: |
           micromamba run -n facecad cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
@@ -78,8 +77,7 @@ jobs:
       - name: Porting notes (to be removed)
         if: always()
         run: |
-          find "$HOME/micromamba/envs/facecad" -name "CrankArm.brep" || true
-          grep -E "CMAKE_CXX_COMPILER:|CMAKE_EXE_LINKER_FLAGS:|OpenCASCADE_DIR|Qt6_DIR|CMAKE_OSX" build/CMakeCache.txt || true
+          micromamba list -n facecad "occt|qt6-main|eigen|libcxx|clang|gxx" || true
       - name: Test
         run: micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 

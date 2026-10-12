@@ -5627,7 +5627,9 @@ int selfTest() {
       int ticks = 0, most = 0;
       std::set<fc::FeatureId> seen;
       bool shown = false, ranCommand = false, saidBuilding = false, refused = false, touched = false, moved = false;
-      int selectedDuring = -1, swallowed = 0;
+      int selectedDuring = -1, swallowed = 0, selectedEarly = -1, earlyAt = -1;
+      bool acted = false;
+      QElapsedTimer took;
       QTimer tick;
       tick.setInterval(15);
       QObject::connect(&tick, &QTimer::timeout, &w, [&] {
@@ -5636,7 +5638,19 @@ int selfTest() {
         if (tl->buildingStep()) seen.insert(tl->buildingStep());
         most = std::max(most, tl->waitingSteps());
         shown = shown || tl->buildShown();
-        if (ticks != 6) return;
+        if (ticks == 1) {
+          // As it begins, before anything of it is on show: a click on the
+          // model. It is not lost -- it lands when the rebuild is over.
+          const QPointF at = W(20, 15, 10);
+          QMouseEvent down(QEvent::MouseButtonPress, at, vp.mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &down);
+          QMouseEvent up(QEvent::MouseButtonRelease, at, vp.mapToGlobal(at), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &up);
+          earlyAt = int(took.elapsed());
+          selectedEarly = vp.selectionCount();
+        }
+        if (acted || took.elapsed() < 500) return;
+        acted = true;
         // Part way through: a command is clicked, the model is clicked, a
         // second edit is asked for -- and the view is dragged.
         if (BarButton* b = w.modelBar()->button("Box")) {
@@ -5674,11 +5688,17 @@ int selfTest() {
           QMouseEvent up(QEvent::MouseButtonRelease, b, vp.mapToGlobal(b), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
           QApplication::sendEvent(&vp, &up);
           moved = vp.view()->Camera()->Eye().Distance(eye) > 1e-6;
+          // (And back again, so that what was clicked before is where it was.)
+          QMouseEvent down2(QEvent::MouseButtonPress, b, vp.mapToGlobal(b), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &down2);
+          QMouseEvent drag2(QEvent::MouseMove, a, vp.mapToGlobal(a), Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &drag2);
+          QMouseEvent up2(QEvent::MouseButtonRelease, a, vp.mapToGlobal(a), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &up2);
         }
       });
       tick.start();
       const int builds = runner->builds(), waits = runner->waits();
-      QElapsedTimer took;
       took.start();
       const fc::RecomputeReport rep = doc.transact("wider", [&] { doc.feature(box)->setP("dx", 52); });
       const qint64 ms = took.elapsed();
@@ -5691,15 +5711,18 @@ int selfTest() {
             "the timeline is told which step is being built (" + std::to_string(seen.size()) + " of " + std::to_string(steps) +
                 " seen in hand, up to " + std::to_string(most) + " waiting)");
       check(shown, "and shows it, once it has gone on a moment");
-      check(!ranCommand && swallowed >= 3 && saidBuilding, "a click on a command meanwhile does nothing but say \"Building\"");
+      check(acted && !ranCommand && swallowed >= 3 && saidBuilding, "a click on a command meanwhile does nothing but say \"Building\"");
       check(selectedDuring == 0, "a click on the model selects nothing");
       check(refused && !touched, "a second edit asked for meanwhile is refused, not run inside the first");
       check(moved, "the view can be moved meanwhile");
       check(overAtOnce && !tl->buildShown(), "when it is over, it is over: nothing is left building");
       w.refreshAll();
       pump(120);
-      check(!w.panel()->running() && vp.selectionCount() == 0 && w.statusText() != "Building",
-            "and none of what was clicked meanwhile happens afterwards");
+      check(!w.panel()->running() && w.statusText() != "Building", "and none of what was clicked meanwhile happens afterwards");
+      check(earlyAt >= 0 && earlyAt < 300 && selectedEarly == 0 && vp.selectionCount() == 1,
+            "but a click made as it began (" + std::to_string(earlyAt) + " ms in) is kept, and lands when it is over");
+      vp.clearSelection();
+      pump(20);
       check(std::fabs(volumeOf(doc) - volumeOf(plain)) < 1e-6 * volumeOf(plain) && doc.body().faceCount() == plain.body().faceCount() &&
                 solidsOf(doc) == solidsOf(plain),
             "the model is the one a plain rebuild makes (" + num(volumeOf(doc)) + " mm3, " + num(volumeOf(plain)) + ")");
@@ -5709,6 +5732,19 @@ int selfTest() {
       check(!bad.ok && !bad.error.empty() && bad.error != "Building" && doc.lastBuildViaRunner() &&
                 std::fabs(volumeOf(doc) - before) < 1e-9 && std::fabs(doc.feature(box)->p("dx") - 52) < 1e-12,
             "a step that fails on the worker is refused as ever, the design as it was (\"" + bad.error + "\")");
+      // The kernel's time limit, on the worker. Only when a run asks for it by
+      // setting the limit under a second (FACECAD_KERNEL_SECONDS=0.5): a step
+      // that sleeps four seconds, looking at nothing, has to be thrown out of
+      // its sleep by the timer aimed at the worker's thread.
+      if (const double limit = qEnvironmentVariable("FACECAD_KERNEL_SECONDS").toDouble(); limit > 0 && limit < 1) {
+        fc::Document::setSlowStepForTests(4000);
+        QElapsedTimer stuck;
+        stuck.start();
+        const fc::RecomputeReport late = doc.transact("stuck", [&] { doc.feature(box)->setP("dx", 53); });
+        check(!late.ok && QString::fromStdString(late.error).contains("too long") && doc.lastBuildViaRunner() &&
+                  stuck.elapsed() < 3700 && std::fabs(volumeOf(doc) - before) < 1e-9,
+              "a step past its time on the worker is stopped there (" + std::to_string(stuck.elapsed()) + " ms: \"" + late.error + "\")");
+      }
       fc::Document::setSlowStepForTests(0);
       // A quick rebuild is not sent anywhere (unless every one is asked to be).
       // Which it is goes by how long the steps took the last time: so the

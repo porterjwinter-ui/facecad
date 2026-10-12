@@ -15,11 +15,14 @@
 //   * the canvas takes the camera's mouse events (BuildRunner lets them
 //     through, and Viewport::setBuilding() has it do nothing else with them);
 //   * typing goes into a text field that already has the cursor in it;
-//   * every other click and key is swallowed ("Building" in the status line),
-//     and what must not be lost -- the release of a button that went down
-//     before the rebuild, focus moving, the cursor leaving a card, the window
-//     being closed -- is kept and delivered once the rebuild has ended and the
-//     code that asked for it has returned.
+//   * every other click and key is swallowed ("Building" in the status line)
+//     -- except in the first moment of the rebuild, before anything of it
+//     has been seen: those are kept, in order, and delivered when it is over,
+//     as a window standing still used to take them when it came back;
+//   * what must not be lost in any case -- the release of a button that went
+//     down before the rebuild, focus moving, the cursor leaving a card, the
+//     window being closed -- is kept likewise, and delivered once the rebuild
+//     has ended and the code that asked for it has returned.
 //
 // The design belongs to the worker for that time. Nothing on the main thread
 // may read or change it: every timer and queued call that would have is held
@@ -99,6 +102,7 @@ private:
   void showProgress();
   void flush();
   void keep(QObject* to, QEvent* e);
+  void keepMove(QObject* to, QEvent* e);
   bool typing(QObject* o, QEvent* e) const;
 
   const fc::Document* myDoc = nullptr;
@@ -122,6 +126,10 @@ private:
   // whenever they come.
   Qt::MouseButtons    mySwallowedButtons;
   QSet<int>           mySwallowedKeys;
+  // Presses kept in the first moment of this wait (their drags and releases
+  // are kept with them), and when the wait began.
+  Qt::MouseButtons    myKeptButtons;
+  QElapsedTimer       mySince;
   // Kept for after the rebuild, in the order they came: an event for an
   // object, or something to run.
   struct Kept {

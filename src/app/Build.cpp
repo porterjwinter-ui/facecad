@@ -22,13 +22,19 @@ BuildRunner* gRunner = nullptr;
 // A rebuild that turns out to take no longer than this is simply waited for:
 // no event is handled meanwhile, and nothing on screen changes.
 constexpr int kQuietMs = 8;
+// For this long after a rebuild begins, what is clicked or pressed is kept
+// for when it ends rather than swallowed: until it has been on show long
+// enough to have been seen (the timeline shows it after 150 ms).
+constexpr int kGraceMs = 400;
 }  // namespace
 
 namespace build {
 
 void whenIdle(QObject* context, std::function<void()> fn) {
-  if (!busy() || !gRunner) { fn(); return; }
-  gRunner->later(context, std::move(fn));
+  if (!busy()) { fn(); return; }
+  if (gRunner) { gRunner->later(context, std::move(fn)); return; }
+  // (No window's runner to keep it: asked again in a moment.)
+  if (context) QTimer::singleShot(10, context, [context, fn = std::move(fn)] { whenIdle(context, fn); });
 }
 
 }  // namespace build
@@ -157,6 +163,8 @@ void BuildRunner::run(const std::function<void()>& job) {
   ++myBuilds;
   myWaiting = true;
   mySwallowed = 0;
+  myKeptButtons = Qt::NoButton;
+  mySince.start();
   if (myViewport) myViewport->setBuilding(true);
   myWorker->post(&job);
   if (!myWorker->waitDone(kQuietMs)) {
@@ -198,6 +206,19 @@ void BuildRunner::keep(QObject* to, QEvent* e) {
   k.to = to;
   k.event = e->clone();
   myKept.push_back(std::move(k));
+}
+
+// A move of the cursor: only where it had got to, not every place on the way.
+void BuildRunner::keepMove(QObject* to, QEvent* e) {
+  if (!myKept.empty()) {
+    Kept& last = myKept.back();
+    if (last.event && last.event->type() == QEvent::MouseMove && last.to == to) {
+      delete last.event;
+      last.event = e->clone();
+      return;
+    }
+  }
+  keep(to, e);
 }
 
 void BuildRunner::flush() {
@@ -324,8 +345,20 @@ bool BuildRunner::eventFilter(QObject* o, QEvent* e) {
   }
 
   // --- waiting on the worker: the design is not the main thread's ---------
+  //
+  // What is clicked or pressed in the first moment of a rebuild was not done
+  // in answer to anything seen of it -- Enter on a value whose preview has
+  // just begun to build, the next click of a line being drawn. Standing
+  // still, the window used to take those when it came back; so they are kept
+  // now, in order, and delivered when the rebuild is over. After that moment
+  // the rebuild is on show, and a click or a key is swallowed and answered
+  // with "Building".
+  const bool early = mySince.elapsed() < kGraceMs;
   // A shortcut is a command, whoever it is sent to.
-  if (t == QEvent::Shortcut) return true;
+  if (t == QEvent::Shortcut) {
+    if (early) keep(o, e);
+    return true;
+  }
   // The rest is told apart at the widget it is for. (The same click or key
   // comes by first for the window it is in: that is let on its way here.)
   if (!o->isWidgetType()) return false;
@@ -338,15 +371,24 @@ bool BuildRunner::eventFilter(QObject* o, QEvent* e) {
       // The view is turned, moved and zoomed with the middle and the right
       // button: those are the canvas's, which does nothing else with them now.
       if (canvas && t == QEvent::MouseButtonPress && (camera & b)) return false;
-      mySwallowedButtons |= b;
-      ++mySwallowed;
-      emit held();
+      if (early) {
+        myKeptButtons |= b;
+        keep(o, e);
+      } else {
+        mySwallowedButtons |= b;
+        myKeptButtons &= ~Qt::MouseButtons(b);
+        ++mySwallowed;
+        emit held();
+      }
       e->accept();
       return true;
     }
     case QEvent::MouseMove: {
       const Qt::MouseButtons down = static_cast<QMouseEvent*>(e)->buttons();
-      if (canvas && (down & camera & ~mySwallowedButtons)) return false;
+      if (canvas && (down & camera & ~mySwallowedButtons & ~myKeptButtons)) return false;
+      // (With a kept press: the drag it began. Otherwise where the cursor
+      // had got to, once, for whatever is clicked next.)
+      if ((down & myKeptButtons) || (early && !(down & mySwallowedButtons))) keepMove(o, e);
       e->accept();
       return true;
     }
@@ -357,26 +399,33 @@ bool BuildRunner::eventFilter(QObject* o, QEvent* e) {
         e->accept();
         return true;
       }
-      if (canvas && (camera & b)) return false;
-      // It went down before the rebuild began, on something that is waiting
-      // for it to come up: that is told once the rebuild is over.
+      if (canvas && (camera & b) && !(myKeptButtons & b)) return false;
+      // Of a press that was kept; or of one from before the rebuild began, on
+      // something that is waiting for it to come up. Told when it is over.
+      myKeptButtons &= ~Qt::MouseButtons(b);
       keep(o, e);
       e->accept();
       return true;
     }
     case QEvent::Wheel:
       if (canvas) return false;
+      if (early) keep(o, e);
       e->accept();
       return true;
     case QEvent::ShortcutOverride:
       if (typing(o, e)) return false;
-      // (Taken: no shortcut is looked for, and the key itself comes next.)
+      // (Early: left to say whether it is a shortcut -- which is then kept,
+      // above, as the key itself would be. Later: taken, so that no shortcut
+      // is looked for, and the key itself comes next and is swallowed.)
+      if (early) return false;
       e->accept();
       return true;
     case QEvent::KeyPress: {
       if (typing(o, e)) return false;
       auto* k = static_cast<QKeyEvent*>(e);
-      if (!k->isAutoRepeat()) {
+      if (early) {
+        keep(o, e);
+      } else if (!k->isAutoRepeat()) {
         mySwallowedKeys.insert(k->key());
         ++mySwallowed;
         emit held();
@@ -388,7 +437,8 @@ bool BuildRunner::eventFilter(QObject* o, QEvent* e) {
       auto* k = static_cast<QKeyEvent*>(e);
       if (!k->isAutoRepeat() && mySwallowedKeys.remove(k->key())) { e->accept(); return true; }
       if (typing(o, e)) return false;
-      if (!k->isAutoRepeat()) keep(o, e);     // down since before the rebuild
+      // Of a key that was kept, or one down since before the rebuild.
+      if (!k->isAutoRepeat()) keep(o, e);
       e->accept();
       return true;
     }
