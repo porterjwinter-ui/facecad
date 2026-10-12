@@ -131,10 +131,17 @@ Viewport::Viewport(fc::Document& doc, QWidget* parent)
 
   // OCCT must talk to the SAME X connection Qt's GL context lives on.
   Handle(Aspect_DisplayConnection) disp;
+#if defined(__linux__)
   if (auto* x11 = qApp->nativeInterface<QNativeInterface::QX11Application>())
     disp = new Aspect_DisplayConnection(reinterpret_cast<Aspect_XDisplay*>(x11->display()));
   else
     disp = new Aspect_DisplayConnection();
+#else
+  // Not Linux: no X connection to share (Qt there has no QX11Application at
+  // all). OCCT's display connection is an empty thing on Windows and macOS,
+  // made the plain way.
+  disp = new Aspect_DisplayConnection();
+#endif
   myDriver = new OpenGl_GraphicDriver(disp, Standard_False);
   myDriver->ChangeOptions().buffersNoSwap = Standard_True;       // Qt swaps, not OCCT
   myDriver->ChangeOptions().buffersOpaqueAlpha = Standard_True;  // the scene is opaque
@@ -212,6 +219,7 @@ Viewport::Viewport(fc::Document& doc, QWidget* parent)
   myHold->setSingleShot(true);
   myHold->setInterval(kHoldMs);
   connect(myHold, &QTimer::timeout, this, [this] {
+    if (myBuilding) return;                     // the design is being rebuilt: nothing is looked up in it
     if (myDrag != Drag::MaybeClick || myPressButton != Qt::LeftButton || myMoved) return;
     if (!openBehindList(myPress)) return;       // nothing behind: the release is a plain click
     myHeld = true;
@@ -365,7 +373,9 @@ void Viewport::initializeGL() {
   // OCCT inspects the X visual of the handle it is given, so it must be a
   // real X window: the top-level one this widget is composited into. The
   // drawable Qt has bound is its own offscreen surface, which is not.
-  win->SetNativeHandle(static_cast<Aspect_Drawable>(effectiveWinId()));
+  // (Written as a plain conversion: the handle is a number on X and on
+  // macOS, and a pointer -- the HWND -- on Windows.)
+  win->SetNativeHandle(Aspect_Drawable(effectiveWinId()));
   win->SetSize(std::max(1, int(width() * dpr())), std::max(1, int(height() * dpr())));
   try {
     myView->SetWindow(win, gl->RenderingContext());
@@ -398,7 +408,7 @@ void Viewport::paintGL() {
           myView->MustBeResized();
           myView->Invalidate();
         }
-        if (myPendingFit) {
+        if (myPendingFit && !myBuilding && !fc::Document::building()) {
           myPendingFit = false;
           if (!shownBody().isNull() || !shownBody().meshes().empty()) myView->FitAll(0.12, Standard_False);
           myView->ZFitAll();
@@ -516,6 +526,11 @@ void Viewport::paintOverlay(QPainter& p) {
   }
   p.setRenderHint(QPainter::Antialiasing, true);
 
+  // While the design is being rebuilt (setBuilding) nothing that is read off
+  // it is drawn: the sketches are the worker's for now, and come back with
+  // the first frame after it. What is above is drawn from points this canvas
+  // keeps itself, and so is the rest below.
+  if (!myBuilding && !fc::Document::building()) {
   SketchPainter::Scene sc;
   sc.vp = this;
   sc.doc = &myDoc;
@@ -532,6 +547,7 @@ void Viewport::paintOverlay(QPainter& p) {
       sc.visible.push_back(f.id);
   }
   myPainter.paint(p, sc);
+  }
   paintHandles(p);
 
   // --- selection box --------------------------------------------------------
@@ -868,6 +884,12 @@ bool Viewport::lookAtSelection() {
 // ------------------------------------------------------------------ scene
 
 void Viewport::rebuildFromDocument() {
+  // Never while the design is being rebuilt on another thread: the body is
+  // not there to be read. (Whoever would have asked waits: build::whenIdle.)
+  if (fc::Document::building()) {
+    qWarning("facecad: asked to show the model while it is being rebuilt");
+    return;
+  }
   // Meshing and displaying a shape is OCCT too: a crash in it leaves the
   // canvas as it was rather than closing the application.
   try {
@@ -1354,7 +1376,7 @@ QImage Viewport::picture(const TopoDS_Shape& shape, const QSize& size) {
       myPicView->ChangeRenderingParams().RenderResolutionScale = 2.0f;
       Handle(Aspect_NeutralWindow) win = new Aspect_NeutralWindow();
       win->SetVirtual(Standard_True);
-      win->SetNativeHandle(static_cast<Aspect_Drawable>(effectiveWinId()));
+      win->SetNativeHandle(Aspect_Drawable(effectiveWinId()));
       win->SetSize(w, h);
       myPicView->SetWindow(win, gl->RenderingContext());
     }
@@ -2465,7 +2487,38 @@ bool Viewport::sketchRelease(QMouseEvent* e) {
 
 // ------------------------------------------------------------------- input
 
+void Viewport::setBuilding(bool on) {
+  if (myBuilding == on) return;
+  myBuilding = on;
+  if (on) myHold->stop();
+  // The sketches are left out of a frame drawn meanwhile: one with them in
+  // it again as soon as there may be.
+  else update();
+}
+
 void Viewport::mousePressEvent(QMouseEvent* e) {
+  if (myBuilding) {
+    // The design is being rebuilt: the camera's buttons, and nothing else.
+    // (A drag of something on the model that was under way when the rebuild
+    // began is left as it stands: its release comes when the rebuild is over.)
+    if (e->button() != Qt::MiddleButton && e->button() != Qt::RightButton) return;
+    if (myDrag == Drag::Handle || myDrag == Drag::Box || myDrag == Drag::SketchDim) return;
+    myPress = myLast = e->position();
+    myPressButton = e->button();
+    myMoved = false;
+    myHeld = false;
+    if (e->button() == Qt::RightButton) { myDrag = Drag::MaybeClick; return; }
+    const bool shift = e->modifiers() & Qt::ShiftModifier, ctrl = e->modifiers() & Qt::ControlModifier;
+    switch (myNav) {
+      case 1:  myDrag = ctrl ? Drag::Pan : shift ? Drag::Zoom : Drag::Orbit; break;
+      case 2:  myDrag = shift ? Drag::Pan : ctrl ? Drag::Zoom : Drag::Orbit; break;
+      default: myDrag = shift ? Drag::Orbit : Drag::Pan; break;
+    }
+    if (myDrag == Drag::Orbit)
+      myView->StartRotation(int(e->position().x() * dpr()), int(e->position().y() * dpr()));
+    if (myDrag != Drag::Zoom) setCursor(Qt::ClosedHandCursor);
+    return;
+  }
   setFocus();
   myPress = myLast = e->position();
   myPressButton = e->button();
@@ -2542,6 +2595,33 @@ void Viewport::mousePressEvent(QMouseEvent* e) {
 
 void Viewport::mouseMoveEvent(QMouseEvent* e) {
   const QPointF pos = e->position();
+  if (myBuilding) {
+    // The design is being rebuilt: the camera follows the cursor, and that
+    // is all -- nothing under the cursor is looked up or lit.
+    const bool cameraDrag = myDrag == Drag::Orbit || myDrag == Drag::Pan || myDrag == Drag::Zoom;
+    const bool rightHeld = myDrag == Drag::MaybeClick && myPressButton == Qt::RightButton;
+    if (!cameraDrag && !rightHeld) return;
+    if (!myMoved && (pos - myPress).manhattanLength() > kClickSlop) myMoved = true;
+    if (myDrag == Drag::Orbit) {
+      myView->Rotation(int(pos.x() * dpr()), int(pos.y() * dpr()));
+      myView->Invalidate();
+      update();
+    } else if (myDrag == Drag::Zoom) {
+      const double dy = myLast.y() - pos.y();
+      myLast = pos;
+      if (std::fabs(dy) > 0) zoomAt(myPress, (myInvertZoom ? -dy : dy) * 8);
+    } else if (myDrag == Drag::Pan) {
+      myView->Pan(int((pos.x() - myLast.x()) * dpr()), int((myLast.y() - pos.y()) * dpr()));
+      myLast = pos;
+      myView->Invalidate();
+      update();
+    } else if (myMoved) {
+      myDrag = Drag::Orbit;                       // the right button moved: an orbit
+      myView->StartRotation(int(myPress.x() * dpr()), int(myPress.y() * dpr()));
+      setCursor(Qt::ClosedHandCursor);
+    }
+    return;
+  }
   if (!myMoved && (pos - myPress).manhattanLength() > kClickSlop) myMoved = true;
   if (myMoved) myHold->stop();                  // a drag, not a hold
   if (const int arrow = cubeArrowAt(pos); arrow != myCubeArrowHover) { myCubeArrowHover = arrow; update(); }
@@ -2702,6 +2782,14 @@ void Viewport::mouseMoveEvent(QMouseEvent* e) {
 }
 
 void Viewport::mouseReleaseEvent(QMouseEvent* e) {
+  if (myBuilding) {
+    // The design is being rebuilt: a camera drag ends; a right button let go
+    // without moving asks for no menu.
+    const bool cameraDrag = myDrag == Drag::Orbit || myDrag == Drag::Pan || myDrag == Drag::Zoom;
+    const bool rightHeld = myDrag == Drag::MaybeClick && myPressButton == Qt::RightButton;
+    if (cameraDrag || rightHeld) { myDrag = Drag::None; setCursor(Qt::ArrowCursor); }
+    return;
+  }
   myHold->stop();
   if (myHeld && e->button() == Qt::LeftButton) {
     // The press that brought the list up: letting go picks nothing. The
@@ -2815,6 +2903,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* e) {
 }
 
 void Viewport::mouseDoubleClickEvent(QMouseEvent* e) {
+  if (myBuilding) return;
   if (e->button() != Qt::LeftButton) return;
   const QPointF pos = e->position();
   if (mySketch && mySketch->active()) {
@@ -2865,11 +2954,12 @@ void Viewport::zoomAt(const QPointF& at, double steps) {
   myView->StartZoomAtPoint(int(c.x() * dpr()), int(c.y() * dpr()));
   myView->ZoomAtPoint(0, 0, int(steps * 0.12), 0);
   myView->Invalidate();
-  if (mySketch && mySketch->active()) mySketch->values().reposition();
+  if (mySketch && mySketch->active() && !myBuilding) mySketch->values().reposition();
   update();
 }
 
 void Viewport::keyPressEvent(QKeyEvent* e) {
+  if (myBuilding) { e->accept(); return; }
   if (e->key() == Qt::Key_Escape && myPlanePick) {
     endPlanePick();
     emit planePickCancelled();
@@ -2903,7 +2993,7 @@ void Viewport::keyPressEvent(QKeyEvent* e) {
 void Viewport::leaveEvent(QEvent* e) {
   // The list of what is behind takes the cursor when it comes up, and what
   // it lights is still to be seen.
-  if (myHasHover && !behindListOpen()) {
+  if (myHasHover && !behindListOpen() && !myBuilding) {
     myHasHover = false;
     myHoverBehind = false;
     refreshMarks();

@@ -30,6 +30,7 @@ add_executable(facecad
   CanvasDialog.cpp
   Toolbar.cpp
   Browser.cpp
+  Build.cpp
   Timeline.cpp
   Theme.cpp
   Icons.cpp

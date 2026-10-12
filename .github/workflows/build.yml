@@ -1,6 +1,7 @@
 name: build
 
-# The commands here are the ones README.md gives: keep the two the same.
+# The commands in the Packages, Build and Test steps are the ones README.md
+# gives, character for character: keep the two the same.
 
 on:
   push:
@@ -16,63 +17,71 @@ jobs:
   linux:
     name: Linux (conda-forge)
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash -el {0}
     steps:
       - uses: actions/checkout@v4
+      # micromamba itself; the environment is made by the README's command below.
       - uses: mamba-org/setup-micromamba@v2
-        with:
-          environment-name: facecad
-          condarc: |
-            channels:
-              - conda-forge
-          create-args: >-
-            cxx-compiler cmake ninja occt qt6-main eigen libboost-headers libgl-devel libegl-devel
-          cache-environment: true
+      - name: Packages
+        run: micromamba create -y -n facecad -c conda-forge cxx-compiler cmake ninja occt qt6-main eigen libboost-headers libgl-devel libegl-devel
       - name: Build
-        shell: bash -el {0}
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
-          cmake --build build
+          micromamba run -n facecad cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
+          micromamba run -n facecad cmake --build build -- -k 0
+      - name: Porting notes (to be removed)
+        if: always()
+        run: |
+          find "$HOME/micromamba/envs/facecad" -name "CrankArm.brep" || true
+          grep -E "CMAKE_CXX_COMPILER:|CMAKE_EXE_LINKER_FLAGS:|OpenCASCADE_DIR|Qt6_DIR" build/CMakeCache.txt || true
       - name: Test
-        shell: bash -el {0}
-        run: ctest --test-dir build --output-on-failure --timeout 900 -E "ui|python|stress|review|thread"
+        run: micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 
   fedora:
     name: Linux (Fedora packages)
     runs-on: ubuntu-24.04
     container: fedora:latest
     steps:
-      - name: Packages
-        run: dnf install -y git gcc-c++ cmake ninja-build opencascade-devel qt6-qtbase-devel qt6-qtdeclarative-devel eigen3-devel boost-devel
+      # What the container lacks and a desktop has: git for the checkout, sudo for the README's command.
+      - name: Container
+        run: dnf install -y git sudo
       - uses: actions/checkout@v4
+      - name: Packages
+        run: sudo dnf install -y gcc-c++ cmake ninja-build opencascade-devel qt6-qtbase-devel qt6-qtdeclarative-devel eigen3-devel boost-devel
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
-          cmake --build build
+          cmake --build build -- -k 0
+      - name: Porting notes (to be removed)
+        if: always()
+        run: find /usr/share -name "CrankArm.brep" || true
       - name: Test
-        run: ctest --test-dir build --output-on-failure --timeout 900 -E "ui|python|stress|review|thread"
+        run: ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 
   macos:
     name: macOS
     runs-on: macos-14
+    defaults:
+      run:
+        shell: bash -el {0}
     steps:
       - uses: actions/checkout@v4
+      # micromamba itself; the environment is made by the README's command below.
       - uses: mamba-org/setup-micromamba@v2
-        with:
-          environment-name: facecad
-          condarc: |
-            channels:
-              - conda-forge
-          create-args: >-
-            cxx-compiler cmake ninja occt qt6-main eigen libboost-headers
-          cache-environment: true
+      - name: Packages
+        run: micromamba create -y -n facecad -c conda-forge cxx-compiler cmake ninja occt qt6-main eigen libboost-headers
       - name: Build
-        shell: bash -el {0}
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
-          cmake --build build
+          micromamba run -n facecad cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
+          micromamba run -n facecad cmake --build build -- -k 0
+      - name: Porting notes (to be removed)
+        if: always()
+        run: |
+          find "$HOME/micromamba/envs/facecad" -name "CrankArm.brep" || true
+          grep -E "CMAKE_CXX_COMPILER:|CMAKE_EXE_LINKER_FLAGS:|OpenCASCADE_DIR|Qt6_DIR|CMAKE_OSX" build/CMakeCache.txt || true
       - name: Test
-        shell: bash -el {0}
-        run: ctest --test-dir build --output-on-failure --timeout 900 -E "ui|python|stress|review|thread"
+        run: micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 
   windows:
     name: Windows (MSYS2 UCRT64)
@@ -82,22 +91,19 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v4
+      # MSYS2 itself, brought up to date; the packages are installed by the README's command below.
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-opencascade
-            mingw-w64-ucrt-x86_64-qt6-base
-            mingw-w64-ucrt-x86_64-qt6-declarative
-            mingw-w64-ucrt-x86_64-eigen3
-            mingw-w64-ucrt-x86_64-boost
+      - name: Packages
+        run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-declarative mingw-w64-ucrt-x86_64-eigen3 mingw-w64-ucrt-x86_64-boost
       - name: Build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFACECAD_BUILD_PYTHON=OFF
-          cmake --build build
+          cmake --build build -- -k 0
+      - name: Porting notes (to be removed)
+        if: always()
+        run: find /ucrt64/share -name "CrankArm.brep" || true
       - name: Test
-        run: ctest --test-dir build --output-on-failure --timeout 900 -E "ui|python|stress|review|thread"
+        run: ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"

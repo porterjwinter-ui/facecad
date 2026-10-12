@@ -353,6 +353,13 @@ public:
   // Both, worked out now rather than a moment after the last change.
   void refreshViews();
 
+  // --- building in the background (Build.hpp) ---------------------------------
+  // A rebuild expected to be slow runs on a worker thread while the window
+  // stays alive. On unless switched off (Settings > Background Build, kept
+  // in Preferences).
+  class BuildRunner* buildRunner() const { return myBuild; }
+  void setBackgroundBuild(bool on);
+
 public slots:
   void doUndo();
   void doRedo();
@@ -603,4 +610,14 @@ private:
   bool builtToEnd(fc::Body& out);
   void rebuildRecentMenu();
   void syncFromDocument();     // home view and units after a load or new
+  // building in the background (Build.hpp)
+  class BuildRunner* myBuild = nullptr;
+  QStringList     myHeld;                   // what is waiting for the rebuild to end, once each
+  QString         myStatusBeforeBuild;      // what the status line said before "Building"
+  bool            myStatusBuilding = false;
+  // For the top of anything a timer, a queued call or a repaint can reach
+  // that reads the design: true while it is being rebuilt in the background
+  // (leave at once), and `again` is then run once that is over -- once, however
+  // often it was asked for under the same name meanwhile.
+  bool held(const char* what, std::function<void()> again);
 };

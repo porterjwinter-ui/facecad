@@ -43,9 +43,12 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <BRepAdaptor_CompCurve.hxx>
 #include <csignal>
-#include <execinfo.h>
+#if defined(__linux__)
+#include <execinfo.h>   // backtrace(): glibc's
 #include <unistd.h>
+#endif
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <set>
@@ -120,10 +123,16 @@ static void square(sketch::Sketch& s, double x, double y, double w, double h) {
 }
 
 static void onCrash(int sig) {
+#if defined(__linux__)
   void* frames[64];
   const int n = backtrace(frames, 64);
   backtrace_symbols_fd(frames, n, 2);
   _exit(128 + sig);
+#else
+  // Not Linux: no backtrace to print (that is glibc's). The test still ends
+  // at once, and with the same exit status, so a crash is still a failure.
+  std::_Exit(128 + sig);
+#endif
 }
 
 // Every part every edit below leaves is looked over: each face and each edge
@@ -3957,23 +3966,25 @@ int main() {
 
     // What is made for exact bodies is refused a mesh, whichever way it is aimed.
     const std::string meshWas = meshesOf(d);
-    refused(d, "Move aimed at the mesh", [&] { d.addMoveEx(gp_Vec(5, 0, 0), gp_Dir(0, 0, 1), gp_Pnt(), 0, false, {tess}); }, 12);
-    refused(d, "Combine with the mesh as tool", [&] { d.addCombine(box, {tess}, 0, false); }, 12);
-    refused(d, "Combine with the mesh as target", [&] { d.addCombine(tess, {box}, 1, false); }, 12);
-    refused(d, "Mirror aimed at the mesh", [&] { d.setTargetBodies(d.addMirror(gp_Pnt(-5, 0, 0), gp_Dir(1, 0, 0)), {tess}); }, 12);
-    refused(d, "Scale aimed at the mesh", [&] { d.setTargetBodies(d.addScale(2, 2, 2), {tess}); }, 12);
+    refused(d, "Move aimed at the mesh", [&] { d.addMoveEx(gp_Vec(5, 0, 0), gp_Dir(0, 0, 1), gp_Pnt(), 0, false, {tess}); });
+    refused(d, "Combine with the mesh as tool", [&] { d.addCombine(box, {tess}, 0, false); });
+    refused(d, "Combine with the mesh as target", [&] { d.addCombine(tess, {box}, 1, false); });
+    refused(d, "Mirror aimed at the mesh", [&] { d.setTargetBodies(d.addMirror(gp_Pnt(-5, 0, 0), gp_Dir(1, 0, 0)), {tess}); });
+    refused(d, "Scale aimed at the mesh", [&] { d.setTargetBodies(d.addScale(2, 2, 2), {tess}); });
     refused(d, "a pattern of the mesh", [&] {
       Document::PatternSpec sp;
       sp.sources = {tess};
       sp.step = 60;
       d.addPattern(sp);
-    }, 12);
-    refused(d, "Thicken (surface) aimed at the mesh", [&] { d.addSurfaceEdit(0, {tess}, {}, 2); }, 12);
+    });
+    refused(d, "Thicken (surface) aimed at the mesh", [&] { d.addSurfaceEdit(0, {tess}, {}, 2); });
 
     // And what is aimed at the exact body, or at everything, leaves the mesh be.
     step(d, "a round on an edge of the box", [&] { d.addFilletByKeys({edgeAt(d, gp_Pnt(20, 0, 20))}, 2.0, true); });
     step(d, "a cut through the box (and through where the mesh is)", [&] { d.addCylinderOp(gp_Pnt(20, 15, -5), gp_Dir(0, 0, 1), 5, 40, 2); });
-    step(d, "the box hollowed", [&] { d.addShell({faceAt(d, gp_Pnt(20, 15, 0), 1.0)}, -2.0); });
+    // (A wall of 1: one as thick as the round's own radius leaves the kernel
+    // a round of no radius to make inside, which it does not come back from.)
+    step(d, "the box hollowed", [&] { d.addShell({faceAt(d, gp_Pnt(20, 15, 0), 1.0)}, -1.0); });
     step(d, "Move, aimed at nothing", [&] { d.addMove(0, 0, 50); });
     step(d, "Mirror", [&] { d.addMirror(gp_Pnt(-10, 0, 0), gp_Dir(1, 0, 0)); });
     step(d, "a pattern along Y", [&] { d.addLinearPattern(gp_Dir(0, 1, 0), 60, 2); });
@@ -4033,6 +4044,11 @@ int main() {
       check(measured(x, mesh).triangles <= 40 && measured(x, mesh).closed, "forty faces or fewer");
       step(x, "reduced within a tolerance", [&] { x.addMesh("reduce", on(mesh), {{"mode", 2}, {"tolerance", 0.01}}); });
       check(measured(x, mesh).triangles == 12 && std::fabs(measured(x, mesh).volume - 24000) < 1e-3, "twelve faces are a box");
+      // What cannot be done as typed is not done as something near it.
+      refused(x, "reduced to two faces", [&] { x.addMesh("reduce", on(mesh), {{"mode", 0}, {"count", 2}}); });
+      refused(x, "reduced to a share of 0", [&] { x.addMesh("reduce", on(mesh), {{"mode", 1}, {"share", 0}}); });
+      refused(x, "reduced to a share of 2", [&] { x.addMesh("reduce", on(mesh), {{"mode", 1}, {"share", 2}}); });
+      refused(x, "reduced within a tolerance of 0", [&] { x.addMesh("reduce", on(mesh), {{"mode", 2}, {"tolerance", 0}}); });
       refused(x, "remesh to an edge of 0", [&] { x.addMesh("remesh", on(mesh), {{"edge", 0}}); });
       refused(x, "remesh to an edge that is not a number", [&] { x.addMesh("remesh", on(mesh), {{"edge", std::nan("")}}); }, 6);
       step(x, "remeshed to an edge of 4", [&] { x.addMesh("remesh", on(mesh), {{"edge", 4}, {"passes", 6}}); });

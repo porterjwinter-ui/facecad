@@ -16,7 +16,11 @@
 
 namespace fc {
 
+#if defined(__linux__)
 volatile std::sig_atomic_t gKernelStop = 0;
+#else
+std::atomic<int> gKernelStop{0};   // set from the watchdog's own thread there: see Watch.hpp
+#endif
 
 namespace {
 class StopWatch : public Message_ProgressIndicator {

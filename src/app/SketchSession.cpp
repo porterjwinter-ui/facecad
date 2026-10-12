@@ -1,4 +1,5 @@
 #include "SketchSession.hpp"
+#include "Build.hpp"
 #include "Preferences.hpp"
 #include "Units.hpp"
 
@@ -838,11 +839,12 @@ void SketchSession::pointerPressed(double u, double v, bool ctrl, bool shift) {
     // click) is no box: it would be a few hundredths across with the text
     // spilling out of it. It is text at that point.
     const bool noBox = std::fabs(endU - firstU) <= clickSlop() || std::fabs(endV - firstV) <= clickSlop();
-    QMetaObject::invokeMethod(this, [this, firstU, firstV, endU, endV, ctrl, noBox] {
+    // (And, here and below, not while a rebuild is running in the background.)
+    QMetaObject::invokeMethod(this, [this, firstU, firstV, endU, endV, ctrl, noBox] { build::whenIdle(this, [=, this] {
       if (!myActive) return;
       if (noBox) emit textRequested(firstU, firstV, 0, 0);
       else emit textBoxRequested(firstU, firstV, endU, endV, ctrl);
-    }, Qt::QueuedConnection);
+    }); }, Qt::QueuedConnection);
     return;
   }
   const bool ok = commitTool(ctrl);
@@ -978,18 +980,18 @@ void SketchSession::pointerReleased(double u, double v, bool ctrl) {
       myPts.clear();
       myHasStart = false;
       emit changed();
-      QMetaObject::invokeMethod(this, [this, firstU, firstV, su, sv, ctrl] {
+      QMetaObject::invokeMethod(this, [this, firstU, firstV, su, sv, ctrl] { build::whenIdle(this, [=, this] {
         if (myActive) emit textBoxRequested(firstU, firstV, su, sv, ctrl);
-      }, Qt::QueuedConnection);
+      }); }, Qt::QueuedConnection);
     } else if (path && mySketch->entity(path)) {
       // A click on a curve: the text runs along it.
       const double pu = myPressU, pv = myPressV;
       myPts.clear();
       myHasStart = false;
       emit changed();
-      QMetaObject::invokeMethod(this, [this, pu, pv, path] {
+      QMetaObject::invokeMethod(this, [this, pu, pv, path] { build::whenIdle(this, [=, this] {
         if (myActive && mySketch->entity(path)) emit textRequested(pu, pv, 0, path);
-      }, Qt::QueuedConnection);
+      }); }, Qt::QueuedConnection);
     }
     return;                                  // a plain click: the first corner is down, the next click is the other
   }
@@ -1035,9 +1037,9 @@ void SketchSession::finishChain() {
     myHasStart = false;
     myTextPath = 0;
     emit changed();
-    QMetaObject::invokeMethod(this, [this, pu, pv] {
+    QMetaObject::invokeMethod(this, [this, pu, pv] { build::whenIdle(this, [=, this] {
       if (myActive) emit textRequested(pu, pv, 0, 0);
-    }, Qt::QueuedConnection);
+    }); }, Qt::QueuedConnection);
     return;
   }
   if (isSplineTool(myTool) && myPts.size() >= 2) {

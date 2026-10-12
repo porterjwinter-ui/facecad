@@ -58,6 +58,13 @@ public:
   void ensureInitialized();
   void rebuildUnguarded();
   void rebuildFromDocument();
+  // The design is being rebuilt on another thread (Build.hpp) and is not to
+  // be looked at: until this is taken off again the canvas only moves the
+  // camera -- the middle and right button and the wheel -- and draws the
+  // model as it was shown, with nothing over it that is read off the design
+  // (no sketches, no highlight under the cursor, no selecting, no menu).
+  void setBuilding(bool on);
+  bool building() const { return myBuilding; }
   void fitAll();
   void redraw() { update(); }
   // The sketch calls this whenever it changes. It is a repaint now: the
@@ -449,6 +456,7 @@ private:
   Handle(AIS_ViewCube)           myCube;
   bool myGlReady = false;
   bool myPendingFit = true;
+  bool myBuilding = false;          // setBuilding()
   QTimer* myAnim = nullptr;
 
   cmd::Accepts myAccepts = cmd::Accepts::Any;

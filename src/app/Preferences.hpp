@@ -43,6 +43,9 @@ struct Preferences {
   // steps come to as faint outlines while the timeline is rolled back.
   bool        resultWhileSketching = false;
   bool        laterStepsFaint = false;
+  // A rebuild expected to be slow runs on a worker thread and the window
+  // stays alive meanwhile (Build.hpp; Settings > Background Build).
+  bool        backgroundBuild = true;
 
   // --- navigation ---------------------------------------------------------------
   enum Nav { Fusion, SolidWorks, Blender };

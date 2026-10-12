@@ -4,6 +4,7 @@
 
 #include <QMouseEvent>
 #include <QPainter>
+#include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
 
@@ -96,6 +97,15 @@ Timeline::Timeline(fc::Document& doc, QWidget* parent) : QWidget(parent), myDoc(
   myPlay->installEventFilter(this);
   // The pictures a scene shows are made in the colours of the moment.
   theme::follow(this, [this] { myPictures.clear(); update(); });
+  // A rebuild in the background is shown once it has gone on this long.
+  myBuildTimer = new QTimer(this);
+  myBuildTimer->setSingleShot(true);
+  myBuildTimer->setInterval(150);
+  connect(myBuildTimer, &QTimer::timeout, this, [this] {
+    if (myBuildFirst < 0) return;
+    myBuildShown = true;
+    update();
+  });
   refresh();
 }
 
@@ -137,13 +147,16 @@ void Timeline::describe(QVariantMap& m) const {
   m["laneY"] = kLaneY;
   m["stepHover"] = myHoverStep;
 
-  const std::size_t marker = myDoc.marker() ? myDoc.marker() : myDoc.features().size();
+  // (As they were when the design could last be looked at: this is asked for
+  // at every paint, a rebuild in the background or not.)
+  const std::size_t marker = markerNow();
+  const std::size_t count = countNow();
   QString said;
   int saidRight = 0;
-  if (!myDoc.features().empty()) {
-    const QString words = marker >= myDoc.features().size()
-        ? QString("%1 step%2").arg(myDoc.features().size()).arg(myDoc.features().size() == 1 ? "" : "s")
-        : QString("%1 / %2").arg(marker).arg(myDoc.features().size());
+  if (count > 0) {
+    const QString words = marker >= count
+        ? QString("%1 step%2").arg(count).arg(count == 1 ? "" : "s")
+        : QString("%1 / %2").arg(marker).arg(count);
     QFont f = font(); f.setPixelSize(12);
     const int w = QFontMetrics(f).horizontalAdvance(words);
     const int nodesEnd = kLeft + int(myNodes.size()) * (kNode + kGap) + 12;
@@ -162,8 +175,10 @@ void Timeline::describe(QVariantMap& m) const {
                          {"icon", picture(n.icon, n.rect.width() - 10)}, {"stack", n.group >= 0},
                          {"badge", n.badge == Badge::Error ? 1 : n.badge == Badge::Warning ? 2
                                    : n.badge == Badge::Suppressed ? 3 : 0}};
-    // 1 under the mouse, 2 selected, 4 not built (to the right of the slider)
-    states << ((int(i) == myHover ? 1 : 0) | (n.id == mySelected ? 2 : 0) | (n.first >= marker ? 4 : 0));
+    // 1 under the mouse, 2 selected, 4 not built (to the right of the slider);
+    // while a rebuild runs in the background: 8 still to be built, 16 being built
+    states << ((int(i) == myHover ? 1 : 0) | (n.id == mySelected ? 2 : 0) | (n.first >= marker ? 4 : 0) |
+               buildStateOf(n));
   }
   m["nodes"] = nodes;
   m["states"] = states;
@@ -197,6 +212,56 @@ void Timeline::describe(QVariantMap& m) const {
     m["play"] = QVariantMap{{"x", 0}, {"y", 0}, {"w", 0}, {"h", 0}, {"text", QString()}};
     m["playState"] = 0;
   }
+}
+
+// ---------------------------------------------- a rebuild in the background
+
+std::size_t Timeline::markerNow() const {
+  if (!fc::Document::building()) {
+    myCountSeen = myDoc.features().size();
+    myMarkerSeen = myDoc.marker() ? myDoc.marker() : myCountSeen;
+  }
+  return myMarkerSeen;
+}
+
+std::size_t Timeline::countNow() const {
+  markerNow();
+  return myCountSeen;
+}
+
+int Timeline::buildStateOf(const Node& n) const {
+  if (!myBuildShown || myBuildFirst < 0) return 0;
+  const int first = int(n.first), last = int(n.last);
+  if (last < myBuildFirst || first >= myBuildUpTo) return 0;      // kept as it was, or past the slider
+  if (myBuildAt >= first && myBuildAt <= last) return 16;
+  return first > myBuildAt ? 8 : 0;                               // still to come; or done
+}
+
+void Timeline::setBuild(int first, int at, int upTo, fc::FeatureId id) {
+  const bool was = myBuildFirst >= 0, now = first >= 0;
+  myBuildFirst = first;
+  myBuildAt = at;
+  myBuildUpTo = upTo;
+  myBuildId = id;
+  if (now && !was) {
+    // Shown only if it goes on: a rebuild over in a moment would flicker.
+    myBuildShown = false;
+    myBuildTimer->start();
+  } else if (!now) {
+    myBuildTimer->stop();
+    if (!myBuildShown) return;        // nothing was shown of it: nothing to take down
+    myBuildShown = false;
+    update();
+    return;
+  }
+  if (myBuildShown) update();
+}
+
+void Timeline::showBuildNow() {
+  myBuildTimer->stop();
+  if (myBuildFirst < 0 || myBuildShown) return;
+  myBuildShown = true;
+  update();
 }
 
 QSize Timeline::sizeHint() const {
@@ -236,6 +301,9 @@ std::size_t Timeline::visualSlot(std::size_t featureSlot) const {
 }
 
 void Timeline::refresh() {
+  // The steps are read off the design: not while it is being rebuilt on
+  // another thread. (Whoever asks is held until it is over: Build.hpp.)
+  if (fc::Document::building()) return;
   myNodes.clear();
   myBrackets.clear();
   int x = kLeft;
@@ -383,12 +451,13 @@ void Timeline::paintEvent(QPaintEvent*) {
     }
   }
 
-  const std::size_t marker = myDoc.marker() ? myDoc.marker() : myDoc.features().size();
+  const std::size_t marker = markerNow();
+  const std::size_t count = countNow();
   // How far the model is built, in words, at the far end of the strip.
-  if (!myDoc.features().empty()) {
-    const QString said = marker >= myDoc.features().size()
-        ? QString("%1 step%2").arg(myDoc.features().size()).arg(myDoc.features().size() == 1 ? "" : "s")
-        : QString("%1 / %2").arg(marker).arg(myDoc.features().size());
+  if (count > 0) {
+    const QString said = marker >= count
+        ? QString("%1 step%2").arg(count).arg(count == 1 ? "" : "s")
+        : QString("%1 / %2").arg(marker).arg(count);
     QFont f = font(); f.setPixelSize(12); g.setFont(f);
     const int w = QFontMetrics(f).horizontalAdvance(said);
     const int nodesEnd = kLeft + int(myNodes.size()) * (kNode + kGap) + 12;

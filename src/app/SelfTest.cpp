@@ -1,6 +1,7 @@
 #include "SelfTest.hpp"
 
 #include "Browser.hpp"
+#include "Build.hpp"
 #include "CommandPanel.hpp"
 #include "AppearancePanel.hpp"
 #include <QAbstractButton>
@@ -17,6 +18,7 @@
 #include "Interop.hpp"
 #include "MeshOps.hpp"
 #include "MeshSteps.hpp"
+#include "Names.hpp"
 #include "CanvasDialog.hpp"
 #include "Serialize.hpp"
 #include "Preferences.hpp"
@@ -51,6 +53,8 @@
 #include <QElapsedTimer>
 #include <QMouseEvent>
 #include <QStandardPaths>
+#include <QTabBar>
+#include <QTimer>
 
 #include <BRepBndLib.hxx>
 #include <BRepGProp.hxx>
@@ -5584,6 +5588,147 @@ int selfTest() {
     pump(20);
   }
 
+  if (section("building in the background"))
+  {
+    // A rebuild that takes a while runs on a worker thread, and the window is
+    // alive meanwhile (Build.hpp). Every step is made slow here, so that it
+    // does take a while, and takes the same while every time.
+    w.newDesign();
+    pump(40);
+    BuildRunner* runner = w.buildRunner();
+    Timeline* tl = w.timeline();
+    doc.transact("box", [&] { doc.addBoxAt(0, 0, 0, 40, 30, 10, 0); });
+    for (int i = 0; i < 4; ++i)
+      doc.transact("post", [&] { doc.addCylinderOp(gp_Pnt(8 + 8 * i, 15, 10), gp_Dir(0, 0, 1), 2, 6, 1); });
+    w.refreshAll();
+    vp.setStandardView(0);
+    vp.fitAll();
+    vp.clearSelection();
+    pump(60);
+    const fc::FeatureId box = doc.features().front().id;
+    const int steps = int(doc.features().size());
+    check(runner != nullptr && w.action("Background Build") && w.action("Background Build")->isCheckable(),
+          "building in the background is a tick in Settings");
+    if (!runner || qEnvironmentVariableIntValue("FACECAD_SYNC_BUILD") == 1) {
+      note("switched off for this run (FACECAD_SYNC_BUILD): the rest is not tried");
+    } else {
+      check(runner->enabled() && prefs().backgroundBuild && w.action("Background Build")->isChecked(), "and is on unless switched off");
+      // What the design has to come to: the same change on a copy, built the
+      // plain way -- which is also what switching it off does.
+      w.setBackgroundBuild(false);
+      fc::Document plain = doc;
+      const fc::RecomputeReport plainRep = plain.transact("wider", [&] { plain.feature(box)->setP("dx", 52); });
+      check(plainRep.ok && !plain.lastBuildViaRunner() && !runner->enabled() && !w.action("Background Build")->isChecked(),
+            "switched off, a rebuild runs where it is asked for");
+      w.setBackgroundBuild(true);
+      check(runner->enabled() && prefs().backgroundBuild, "and switched on again");
+
+      fc::Document::setSlowStepForTests(110);
+      int ticks = 0, most = 0;
+      std::set<fc::FeatureId> seen;
+      bool shown = false, ranCommand = false, saidBuilding = false, refused = false, touched = false, moved = false;
+      int selectedDuring = -1, swallowed = 0;
+      QTimer tick;
+      tick.setInterval(15);
+      QObject::connect(&tick, &QTimer::timeout, &w, [&] {
+        if (!runner->waiting()) return;
+        ++ticks;
+        if (tl->buildingStep()) seen.insert(tl->buildingStep());
+        most = std::max(most, tl->waitingSteps());
+        shown = shown || tl->buildShown();
+        if (ticks != 6) return;
+        // Part way through: a command is clicked, the model is clicked, a
+        // second edit is asked for -- and the view is dragged.
+        if (BarButton* b = w.modelBar()->button("Box")) {
+          const QPointF at(b->width() / 2.0, b->height() / 2.0);
+          QMouseEvent down(QEvent::MouseButtonPress, at, b->mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+          QApplication::sendEvent(b, &down);
+          QMouseEvent up(QEvent::MouseButtonRelease, at, b->mapToGlobal(at), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+          QApplication::sendEvent(b, &up);
+        }
+        ranCommand = w.panel()->running();
+        saidBuilding = w.statusText() == "Building";
+        {
+          const QPointF at = W(20, 15, 10);
+          QMouseEvent down(QEvent::MouseButtonPress, at, vp.mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &down);
+          QMouseEvent up(QEvent::MouseButtonRelease, at, vp.mapToGlobal(at), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &up);
+          QKeyEvent key(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &key);
+        }
+        selectedDuring = vp.selectionCount();
+        swallowed = runner->swallowed();
+        const fc::RecomputeReport again = doc.transact("again", [&] { touched = true; });
+        refused = !again.ok && again.error == "Building";
+        {
+          const gp_Pnt eye = vp.view()->Camera()->Eye();
+          const QPointF a(vp.width() / 2.0, vp.height() / 2.0), b = a + QPointF(60, 35);
+          QMouseEvent down(QEvent::MouseButtonPress, a, vp.mapToGlobal(a), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &down);
+          for (int k = 1; k <= 4; ++k) {
+            const QPointF p = a + (b - a) * (k / 4.0);
+            QMouseEvent drag(QEvent::MouseMove, p, vp.mapToGlobal(p), Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+            QApplication::sendEvent(&vp, &drag);
+          }
+          QMouseEvent up(QEvent::MouseButtonRelease, b, vp.mapToGlobal(b), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+          QApplication::sendEvent(&vp, &up);
+          moved = vp.view()->Camera()->Eye().Distance(eye) > 1e-6;
+        }
+      });
+      tick.start();
+      const int builds = runner->builds(), waits = runner->waits();
+      QElapsedTimer took;
+      took.start();
+      const fc::RecomputeReport rep = doc.transact("wider", [&] { doc.feature(box)->setP("dx", 52); });
+      const qint64 ms = took.elapsed();
+      const bool overAtOnce = !fc::Document::building() && !runner->waiting() && !vp.building() && tl->buildingStep() == 0;
+      tick.stop();
+      check(rep.ok && doc.lastBuildViaRunner() && runner->builds() == builds + 1 && runner->waits() == waits + 1,
+            "a rebuild expected to be slow goes to the worker (" + std::to_string(ms) + " ms)");
+      check(ticks >= 8, "the window's event loop is alive while it runs (" + std::to_string(ticks) + " turns of a timer)");
+      check(int(seen.size()) >= steps - 2 && most >= steps - 3,
+            "the timeline is told which step is being built (" + std::to_string(seen.size()) + " of " + std::to_string(steps) +
+                " seen in hand, up to " + std::to_string(most) + " waiting)");
+      check(shown, "and shows it, once it has gone on a moment");
+      check(!ranCommand && swallowed >= 3 && saidBuilding, "a click on a command meanwhile does nothing but say \"Building\"");
+      check(selectedDuring == 0, "a click on the model selects nothing");
+      check(refused && !touched, "a second edit asked for meanwhile is refused, not run inside the first");
+      check(moved, "the view can be moved meanwhile");
+      check(overAtOnce && !tl->buildShown(), "when it is over, it is over: nothing is left building");
+      w.refreshAll();
+      pump(120);
+      check(!w.panel()->running() && vp.selectionCount() == 0 && w.statusText() != "Building",
+            "and none of what was clicked meanwhile happens afterwards");
+      check(std::fabs(volumeOf(doc) - volumeOf(plain)) < 1e-6 * volumeOf(plain) && doc.body().faceCount() == plain.body().faceCount() &&
+                solidsOf(doc) == solidsOf(plain),
+            "the model is the one a plain rebuild makes (" + num(volumeOf(doc)) + " mm3, " + num(volumeOf(plain)) + ")");
+      // What cannot be built is refused from the worker as it is from here.
+      const double before = volumeOf(doc);
+      const fc::RecomputeReport bad = doc.transact("no width", [&] { doc.feature(box)->setP("dx", 0); });
+      check(!bad.ok && !bad.error.empty() && bad.error != "Building" && doc.lastBuildViaRunner() &&
+                std::fabs(volumeOf(doc) - before) < 1e-9 && std::fabs(doc.feature(box)->p("dx") - 52) < 1e-12,
+            "a step that fails on the worker is refused as ever, the design as it was (\"" + bad.error + "\")");
+      fc::Document::setSlowStepForTests(0);
+      // A quick rebuild is not sent anywhere (unless every one is asked to be).
+      // Which it is goes by how long the steps took the last time: so the
+      // first one after the slow ones still goes to the worker, and the next
+      // does not.
+      doc.transact("narrower", [&] { doc.feature(box)->setP("dx", 46); });
+      const fc::RecomputeReport quick = doc.transact("narrower", [&] { doc.feature(box)->setP("dx", 44); });
+      const bool always = qEnvironmentVariableIntValue("FACECAD_BUILD_ALWAYS_THREADED") == 1;
+      check(quick.ok && doc.lastBuildViaRunner() == always, std::string("a quick rebuild runs where it is asked for") +
+                                                                (always ? " (all of them on the worker, in this run)" : ""));
+      check(doc.stepBuildMs(box) >= 0 && doc.stepBuildMs(box) < 100, "how long each step took is kept (" + num(doc.stepBuildMs(box)) + " ms)");
+      w.doUndo(); w.doUndo(); w.doUndo();
+      pump(30);
+      check(std::fabs(doc.feature(box)->p("dx") - 40) < 1e-12, "and Undo goes back through all of it");
+    }
+    fc::Document::setSlowStepForTests(0);
+    w.newDesign();
+    pump(20);
+  }
+
   if (section("mesh: a body of triangles, kept, changed and turned back into a solid"))
   {
     namespace fm = fc::mesh;
@@ -5795,6 +5940,659 @@ int selfTest() {
     w.newDesign(); pump(10);
   }
 
+  if (section("mesh: what refuses one, what passes it by, and a big one"))
+  {
+    namespace fm = fc::mesh;
+    const QString dir = QDir::tempPath() + "/facecad-selftest";
+    QDir().mkpath(dir);
+    const cmd::Registry& reg = cmd::Registry::instance();
+    auto words = [](const QString& s) { return int(s.split(' ', Qt::SkipEmptyParts).size()); };
+    auto newest = [&] { return doc.body().meshes().empty() ? fc::FeatureId(0) : doc.body().meshes().rbegin()->first; };
+    auto measured = [&](fc::FeatureId id) {
+      const auto at = doc.body().meshes().find(id);
+      return at == doc.body().meshes().end() ? fm::Measure() : fm::measure(*at->second.mesh);
+    };
+    // A design in a line: each mesh body -- its faces, its volume, where it
+    // starts along X -- then the exact ones.
+    auto stateOf = [&](const fc::Document& d) {
+      std::string s;
+      for (const auto& [id, part] : d.body().meshes()) {
+        const fm::Measure m = fm::measure(*part.mesh);
+        s += "[" + std::to_string(id) + ": " + std::to_string(m.triangles) + " faces, " + num(m.volume) + ", from X " + num(m.lo.X()) +
+             (m.closed ? ", closed] " : ", open] ");
+      }
+      return s + std::to_string(solidsOf(d)) + " solids, " + num(volumeOf(d));
+    };
+    // A command run on what `fill` gives it, and accepted. False, with what
+    // its card said, when it would not go ahead.
+    auto run = [&](const QString& id, const std::function<void()>& fill) {
+      vp.clearSelection();
+      w.runCommand(id); pump(5);
+      fill();
+      panel.flush(); pump(10);
+      const bool ok = panel.running() && panel.previewOk();
+      if (ok) panel.accept();
+      else { note((id + " would not run: " + panel.error()).toStdString()); panel.cancel(); }
+      pump(10);
+      return ok;
+    };
+    // What a step just accepted has to be: said in a few words, undone and
+    // done again, and the same design when it is saved and opened.
+    int saves = 0;
+    auto settled = [&](const std::string& what, const std::string& before) {
+      const QString said = w.statusText();
+      const std::string after = stateOf(doc);
+      w.doUndo(); pump(5);
+      const bool back = stateOf(doc) == before;
+      w.doRedo(); pump(5);
+      const bool again = stateOf(doc) == after;
+      const std::string path = (dir + QString("/mesh-step-%1.fcad").arg(++saves)).toStdString();
+      fc::Document opened;
+      const bool same = fc::saveDocument(doc, path).ok && fc::loadDocument(path, opened).ok && stateOf(opened) == after;
+      check(after != before && !said.isEmpty() && words(said) <= 5 && back && again && same,
+            what + ": " + after + " (\"" + said.toStdString() + "\")" + (back ? "" : " -- UNDO DIFFERS") + (again ? "" : " -- REDO DIFFERS") +
+                (same ? "" : " -- OPENED DIFFERS"));
+    };
+
+    // ---- the commands themselves: an icon each, and few words
+    w.newDesign(); pump(5);
+    w.showWorkspace("MESH"); pump(10);
+    Toolbar* bar = w.workspaceBar();
+    {
+      QStringList without, wordy;
+      int count = 0;
+      for (const cmd::Def& d : reg.all()) {
+        if (d.where.tab != "MESH") continue;
+        ++count;
+        if (!icons::has(d.iconName())) without << d.name;
+        if (words(d.name) > 3 || words(shownName(d.name)) > 2) wordy << d.name;
+        for (const cmd::Input& in : d.inputs) {
+          if (words(in.label) > 3) wordy << d.name + ": " + in.label;
+          if (words(in.hint) > 5) wordy << d.name + ": " + in.hint;
+          for (const QString& o : in.options) if (words(o) > 3) wordy << d.name + ": " + o;
+        }
+      }
+      if (!wordy.isEmpty()) note("wordy: " + wordy.join("; ").toStdString());
+      check(count == 17 && without.isEmpty(), "each of the " + std::to_string(count) + " mesh commands has an icon (" +
+                                                  std::to_string(without.size()) + " without)");
+      check(wordy.isEmpty(), "and a name, labels and choices of a few words each (" + std::to_string(wordy.size()) + " wordy)");
+      note("the mesh bar: " + bar->pages().join(" | ").toStdString() + " -- " + bar->labels().join(", ").toStdString());
+      check(bar != w.modelBar() && bar->withoutIcons().isEmpty() && bar->pages().size() >= 4,
+            "its bar has a page for each kind of command, no button without an icon");
+    }
+
+    // ---- the workspace switch
+    {
+      QTabBar* pill = nullptr;
+      for (QTabBar* t : w.findChildren<QTabBar*>()) if (t->count() >= 4 && t->tabText(0) == "Solid") pill = t;
+      const QString fourth = pill ? pill->tabText(3) : QString();
+      check(pill && pill->currentIndex() == 3 && fourth.startsWith("Mesh") && w.workspace() == "MESH",
+            "the workspace switch says Mesh in its fourth place (\"" + fourth.toStdString() + "\")");
+      if (pill) pill->setCurrentIndex(0);
+      pump(10);
+      const bool solid = w.workspace() == "SOLID" && w.workspaceBar() == w.modelBar() && w.modelBar()->isVisible() && !bar->isVisible();
+      if (pill) pill->setCurrentIndex(3);
+      pump(10);
+      check(solid && w.workspace() == "MESH" && w.workspaceBar() == bar && bar->isVisible(), "Solid brings the solid bar up, and Mesh the mesh bar back");
+      ss.enter(SketchPlane()); pump(20);
+      const bool sketching = ss.active() && w.sketchBarShown() && !bar->isVisible();
+      w.runCommand("mesh.repair"); pump(5);
+      const QString held = w.statusText();
+      const bool off = !panel.running() && words(held) <= 4;
+      w.discardSketch(); pump(20);
+      check(sketching && off && !w.sketchBarShown() && w.workspace() == "MESH" && bar->isVisible(),
+            "a sketch takes the bar over and holds a mesh command off (\"" + held.toStdString() + "\"); closed, the mesh bar is back");
+    }
+
+    // ---- nothing picked
+    w.newDesign(); pump(5);
+    {
+      QStringList bad;
+      for (const cmd::Def& d : reg.all()) {
+        if (d.where.tab != "MESH") continue;
+        vp.clearSelection();
+        // (From the bar Insert Mesh asks for its file first: here its card is opened on none.)
+        if (d.id == "mesh.insert") panel.start(d); else w.runCommand(d.id);
+        pump(5); panel.flush(); pump(5);
+        const bool open = panel.running();
+        const QString said = panel.error();
+        panel.accept(); pump(5);
+        const bool waits = open && panel.running() && !panel.previewOk() && doc.features().empty();
+        note((d.id + ": " + said).toStdString());
+        if (!waits || said.isEmpty() || words(said) > 6) bad << d.id;
+        panel.cancel(); pump(5);
+      }
+      check(bad.isEmpty(), "with nothing picked each mesh command waits, and says for what in a few words (" + bad.join(", ").toStdString() + ")");
+
+      // A file that is not there, and one that is no mesh.
+      const QString junk = dir + "/not-a-mesh.stl";
+      { QFile f(junk); if (f.open(QIODevice::WriteOnly)) f.write("solid nothing\nthis is no mesh\n"); }
+      for (const QString& path : {dir + "/no-such-file.stl", junk}) {
+        const bool opened = w.insertMesh(path);
+        pump(5); panel.flush(); pump(5);
+        const QString said = panel.error();
+        panel.accept(); pump(5);
+        check(opened && panel.running() && !said.isEmpty() && words(said) <= 5 && doc.features().empty(),
+              QFileInfo(path).fileName().toStdString() + " is not inserted: \"" + said.toStdString() + "\"");
+        panel.cancel(); pump(5);
+      }
+    }
+
+    // ---- an exact body and a mesh of it, side by side
+    fc::FeatureId box = 0;
+    doc.transact("box", [&] { box = doc.addBox(40, 30, 20); });
+    w.refreshAll(); vp.setStandardView(0); vp.fitAll(); pump(10);
+    std::string before = stateOf(doc);
+    const bool tessellated = run("mesh.tessellate", [&] { panel.setPicks("body", {refs::body(box)}); panel.setText("longest", "5"); });
+    const fc::FeatureId mesh = newest();
+    const fc::FeatureId tessStep = doc.features().back().id;
+    check(tessellated && mesh && solidsOf(doc) == 1 && doc.bodies().size() == 2, "tessellated and kept: the box, and a mesh of it");
+    settled("Body to Mesh, the body kept", before);
+    before = stateOf(doc);
+    if (run("mesh.move", [&] { panel.setPicks("mesh", {refs::body(mesh)}); panel.setText("dx", "60"); })) settled("Mesh Move, 60 along X", before);
+    const fc::FeatureId moveStep = doc.features().back().id;
+    check(std::fabs(measured(mesh).lo.X() - 60) < 1e-9 && solidsOf(doc) == 1 && std::fabs(volumeOf(doc) - 24000) < 1e-6,
+          "the mesh stands 60 along X, the box where it was");
+    vp.setStandardView(0); vp.fitAll(); vp.repaint(); pump(20);
+
+    // Each mesh command given the exact body (and Tessellate the mesh).
+    {
+      QStringList bad;
+      const std::size_t n = doc.features().size();
+      auto refusal = [&](const QString& label) {
+        panel.flush(); pump(5);
+        const QString said = panel.error();
+        panel.accept(); pump(5);
+        note((label + ": " + said).toStdString());
+        if (!panel.running() || panel.previewOk() || said.isEmpty() || words(said) > 5 || doc.features().size() != n) bad << label;
+        panel.cancel(); pump(5);
+        if (doc.features().size() != n) { w.doUndo(); pump(5); }
+      };
+      for (const cmd::Def& d : reg.all()) {
+        if (d.where.tab != "MESH" || d.id == "mesh.insert") continue;
+        vp.clearSelection();
+        w.runCommand(d.id); pump(5);
+        for (const cmd::Input& in : d.inputs) {
+          if (in.kind != cmd::Kind::Selection) continue;
+          if (cmd::has(in.accepts, cmd::Accepts::Body)) panel.setPicks(in.id, {refs::body(d.id == "mesh.tessellate" ? mesh : box)});
+          else if (cmd::has(in.accepts, cmd::Accepts::MeshGroup) && !in.optional) panel.setPicks(in.id, {refs::meshGroup(box, 0)});
+          else if (cmd::has(in.accepts, cmd::Accepts::Plane)) panel.setPicks(in.id, {refs::plane(0, 2)});
+        }
+        refusal(d.id);
+      }
+      vp.clearSelection();
+      w.runCommand("mesh.combine"); pump(5);
+      panel.setPicks("mesh", {refs::body(mesh)}); panel.setPicks("tools", {refs::body(box)});
+      refusal("mesh.combine with an exact body");
+      check(bad.isEmpty(), "given an exact body for a mesh (and Tessellate a mesh), each refuses in a few words (" + bad.join(", ").toStdString() + ")");
+    }
+
+    // Each command that is not a mesh command and takes bodies, given the
+    // mesh: with whatever else it needs (the box, an origin plane, an axis),
+    // so that it gets as far as it can.
+    {
+      QStringList took, wordy;
+      int tried = 0;
+      const std::string was = stateOf(doc);
+      for (const cmd::Def& d : reg.all()) {
+        if (d.where.tab == "MESH" || !d.build) continue;
+        for (const cmd::Input& in : d.inputs) {
+          if (in.kind != cmd::Kind::Selection || !cmd::has(in.accepts, cmd::Accepts::Body)) continue;
+          vp.clearSelection();
+          panel.start(d); pump(2);
+          for (const cmd::Input& other : d.inputs) {
+            if (other.kind != cmd::Kind::Selection || other.id == in.id) continue;
+            if (cmd::has(other.accepts, cmd::Accepts::Body)) panel.setPicks(other.id, {refs::body(box)});
+            else if (cmd::has(other.accepts, cmd::Accepts::Plane)) panel.setPicks(other.id, {refs::plane(0, 2)});
+            else if (cmd::has(other.accepts, cmd::Accepts::Axis)) panel.setPicks(other.id, {refs::axis(0, 2)});
+          }
+          panel.setPicks(in.id, {refs::body(mesh)});
+          panel.flush(); pump(5);
+          ++tried;
+          const QString said = panel.error();
+          note((d.id + " / " + in.id + ": " + (panel.previewOk() ? QString("TAKES IT") : said)).toStdString());
+          if (panel.previewOk()) took << d.id;
+          else if (said.contains("mesh") && words(said) > 6) wordy << d.id;
+          panel.cancel(); pump(2);
+        }
+      }
+      // Taking a body out of the design is not modelling: that one may.
+      took.removeAll("modify.remove");
+      check(tried > 5 && took.isEmpty() && stateOf(doc) == was,
+            std::to_string(tried) + " commands for exact bodies given the mesh: none goes ahead on it (" + took.join(", ").toStdString() + ")");
+      check(wordy.isEmpty(), "and what they say of it is a few words (" + std::to_string(wordy.size()) + " say more)");
+    }
+
+    // On the canvas: to a command that wants faces or edges the mesh is not
+    // there; to one that wants face groups, the group under the cursor is.
+    const QPointF onMesh = vp.toScreen(gp_Pnt(80, 15, 20));
+    {
+      bool unseen = true;
+      for (const char* id : {"modify.fillet", "modify.shell"}) {
+        vp.clearSelection();
+        w.runCommand(id); pump(10);
+        mouse.move(onMesh); pump(10);
+        mouse.click(onMesh); pump(10);
+        unseen = unseen && panel.running();
+        for (const QString& in : panel.inputIds()) unseen = unseen && panel.args().picks(in).empty();
+        panel.cancel(); pump(5);
+      }
+      check(unseen, "a click on the mesh gives Fillet and Shell nothing");
+      // And every other command there is, opened and given that click: none
+      // falls over, and none comes away with a face or an edge of the mesh.
+      int opened = 0;
+      QStringList wrong;
+      for (const cmd::Def& d : reg.all()) {
+        if (d.where.tab == "MESH" || d.where.tab == "SKETCH" || !d.build) continue;
+        vp.clearSelection();
+        panel.start(d); pump(2);
+        if (!panel.running()) continue;
+        mouse.click(onMesh); pump(2);
+        panel.flush(); pump(2);
+        ++opened;
+        for (const cmd::Input& in : d.inputs)
+          if (in.kind == cmd::Kind::Selection)
+            for (const auto& k : panel.args().picks(in.id))
+              if (k.feature == mesh && !refs::isBody(k) && !wrong.contains(d.id)) wrong << d.id;
+        panel.cancel(); pump(2);
+      }
+      check(opened > 20 && wrong.isEmpty(), std::to_string(opened) + " other commands opened and clicked on the mesh: it is a body to them or nothing (" +
+                                                wrong.join(", ").toStdString() + ")");
+      vp.clearSelection();
+      w.runCommand("mesh.erase"); pump(10);
+      mouse.move(onMesh); pump(10);
+      const bool lit = vp.hasHover() && refs::isMeshGroup(vp.hoverKey());
+      mouse.click(onMesh); pump(10);
+      const auto picked = panel.args().picks("groups");
+      panel.flush(); pump(10);
+      check(lit && picked.size() == 1 && refs::isMeshGroup(picked.front()) && picked.front().feature == mesh && panel.previewOk(),
+            "Erase: the face group under the cursor lights up, and a click picks it");
+      panel.cancel(); pump(5);
+    }
+
+    // What is not a command at all, with a mesh in the design.
+    {
+      vp.clearSelection();
+      vp.setSelection({refs::body(mesh)}); pump(5);
+      w.runMeasure(); pump(5);
+      const QString one = w.statusText();
+      vp.setSelection({refs::body(mesh), refs::body(box)}); pump(5);
+      const QString two = w.statusText();
+      w.closeInspect(); vp.clearSelection(); pump(5);
+      note("Measure, the mesh: " + one.toStdString());
+      note("Measure, the mesh and the box: " + two.toStdString());
+      for (int mode = 1; mode <= 3; ++mode) { w.runAnalysis(mode); vp.repaint(); pump(5); }
+      w.runAnalysis(3);
+      w.runMinimumRadius();
+      w.runSectionAnalysis(); pump(5);
+      w.sectionOffset()->setValue(5); vp.repaint(); pump(10);
+      const bool cut = vp.sectionOn();
+      w.closeInspect(); vp.repaint(); pump(5);
+      w.runBoundingBox();
+      const QString size = w.statusText();
+      w.runModelStatistics();
+      const QString counts = w.statusText();
+      w.runInterference();
+      w.showPrint(true); pump(5); w.showPrint(false);
+      vp.setSelection({refs::body(mesh)}); pump(5);
+      w.runMassProperties();
+      const QString mass = w.statusText();
+      vp.clearSelection();
+      w.selectAllBodies(); pump(5);
+      const bool both = vp.selectionKeys().size() == 2;
+      vp.setSelection({refs::body(box)}); pump(5);
+      w.isolateSelection(true); pump(5);
+      const bool alone = !vp.bodyVisible(mesh) && vp.bodyVisible(box);
+      w.isolateSelection(false); vp.clearSelection(); pump(5);
+      note("Bounding Box: " + size.toStdString());
+      note("Statistics: " + counts.toStdString());
+      check(cut && both && alone && vp.bodyVisible(mesh) && mass.contains("faces") && !w.factsText().isEmpty(),
+            "Measure, the analyses, a section view, Select All and Isolate all pass a mesh by; Properties gives its counts");
+
+      // A colour on it, as on any body.
+      const int painted = vp.paintedCount();
+      w.paintAppearance(Appearance::from("#d64545"), {refs::body(mesh)}, false); pump(10);
+      vp.repaint(); pump(20);
+      const QImage drawn = vp.frame();
+      const QColor seen = drawn.isNull() ? QColor() : drawn.pixelColor(onMesh.toPoint());
+      const bool red = doc.prop("color." + std::to_string(mesh)) == "#d64545" && vp.paintedCount() == painted + 1 &&
+                       seen.isValid() && seen.red() > seen.blue() + 40 && seen.red() > seen.green() + 40;
+      w.doUndo(); pump(10);
+      check(red && doc.prop("color." + std::to_string(mesh)).empty(),
+            "painted red, the mesh is drawn red (" + seen.name().toStdString() + "); Undo takes the colour off");
+    }
+
+    // The timeline: rolled back, a step turned off, a step deleted.
+    {
+      const std::string whole = stateOf(doc);
+      emit w.timeline()->markerMoved(1); pump(20);
+      const bool none = doc.body().meshes().empty() && solidsOf(doc) == 1 && w.browser()->bodyCount() == 1;
+      emit w.timeline()->markerMoved(2); pump(20);
+      const bool unmoved = std::fabs(measured(mesh).lo.X()) < 1e-9 && w.browser()->bodyCount() == 2;
+      emit w.timeline()->markerMoved(3); pump(20);
+      check(none && unmoved && stateOf(doc) == whole, "rolled back to before the mesh there is none; to before its move, it is unmoved; at the end, as it was");
+      w.applyAndRefresh("Turned off", [&] { if (fc::Feature* f = doc.feature(moveStep)) f->suppressed = true; });
+      pump(10);
+      const bool offOk = std::fabs(measured(mesh).lo.X()) < 1e-9;
+      w.applyAndRefresh("Turned on", [&] { if (fc::Feature* f = doc.feature(moveStep)) f->suppressed = false; });
+      pump(10);
+      w.applyAndRefresh("Turned off", [&] { if (fc::Feature* f = doc.feature(tessStep)) f->suppressed = true; });
+      pump(10);
+      const QString why = w.statusText();
+      check(offOk && stateOf(doc) == whole && why.contains("Mesh is gone"),
+            "its move turned off and on again; the mesh step is not turned off from under the move: \"" + why.toStdString() + "\"");
+      const std::size_t n = doc.features().size();
+      w.deleteFeature(tessStep); pump(10);
+      const QString deleted = w.statusText();
+      const bool gone = doc.features().size() == n - 2 && doc.body().meshes().empty() && solidsOf(doc) == 1;
+      w.doUndo(); pump(10);
+      check(gone && stateOf(doc) == whole, "the mesh step deleted takes its move along (\"" + deleted.toStdString() + "\"); Undo brings both back");
+    }
+
+    // Both kinds of body in one file, in every format that can be read back.
+    struct Kind { const char* ending; bool text; };
+    const std::vector<Kind> kinds = {{"stl", false}, {"stl", true}, {"obj", false}, {"ply", false}, {"ply", true}, {"3mf", false}, {"off", false}};
+    auto startsWith = [](const QString& path, const char* letters) {
+      QFile f(path);
+      const QByteArray want(letters);
+      return f.open(QIODevice::ReadOnly) && f.read(want.size()) == want;
+    };
+    {
+      QStringList bad;
+      const double want = volumeOf(doc) + measured(mesh).volume;
+      for (const Kind& k : kinds) {
+        const QString path = dir + QString("/both%1.%2").arg(k.text ? "-text" : "", k.ending);
+        QFile::remove(path);
+        fm::TriMesh back;
+        const bool ok = w.exportTo(path, k.text) && fm::readFile(path.toStdString(), back) && !back.empty();
+        const fm::Measure r = fm::measure(back);
+        if (!ok || std::fabs(r.volume - want) > 1 || r.pieces != 2) bad << QString("%1%2 (%3)").arg(k.ending, k.text ? " text" : "").arg(r.volume);
+      }
+      const QString glb = dir + "/both.glb", usda = dir + "/both.usda";
+      QFile::remove(glb); QFile::remove(usda);
+      const bool others = w.exportTo(glb) && startsWith(glb, "glTF") && w.exportTo(usda) && startsWith(usda, "#usda");
+      check(bad.isEmpty() && others, "the box and the mesh in one file read back as two pieces of their volumes, in each format (" +
+                                         bad.join(", ").toStdString() + "); GLB and USD are written as such");
+    }
+
+    // A file that has changed since it was last inserted is read again.
+    {
+      const QString path = dir + "/twice.stl";
+      auto writeBox = [&](double side) {
+        return fm::writeFile(path.toStdString(), fm::fromShape(BRepPrimAPI_MakeBox(side, side, side).Shape()), fm::Format::STL);
+      };
+      auto insertIt = [&] {
+        const bool opened = w.insertMesh(path);
+        pump(10); panel.flush(); pump(10);
+        if (opened) panel.accept();
+        pump(10);
+        return opened ? newest() : fc::FeatureId(0);
+      };
+      const bool one = writeBox(10);
+      const fc::FeatureId first = insertIt();
+      pump(30);
+      const bool two = writeBox(20);
+      const fc::FeatureId second = insertIt();
+      check(one && two && first && second != first && std::fabs(measured(first).volume - 1000) < 1e-3 &&
+                std::fabs(measured(second).volume - 8000) < 1e-3,
+            "a file changed and inserted again comes in as it is now (" + num(measured(second).volume) + " mm3), the first as it was (" +
+                num(measured(first).volume) + ")");
+      QFile::remove(path);
+      if (second != first) { w.doUndo(); pump(5); }
+      if (first) { w.doUndo(); pump(5); }
+    }
+
+    // An inserted mesh is the design's own: its step is changed after the
+    // file has gone.
+    {
+      const QString path = dir + "/both.ply";
+      before = stateOf(doc);
+      const bool opened = w.insertMesh(path);
+      pump(10); panel.flush(); pump(10);
+      if (opened) panel.accept();
+      pump(10);
+      const fc::FeatureId file = newest();
+      const fc::FeatureId step = doc.features().back().id;
+      const double was = measured(file).volume;
+      if (opened && file != mesh) settled("Insert Mesh", before);
+      QFile::remove(path);
+      const std::size_t n = doc.features().size();
+      w.editFeature(step); pump(10);
+      const bool reopened = panel.running() && panel.editing() == step && panel.args().text("file") == path;
+      panel.setChoice("unit", 1); panel.flush(); pump(10);
+      const bool previewed = panel.previewOk();
+      panel.accept(); pump(10);
+      check(opened && reopened && previewed && !panel.running() && doc.features().size() == n && std::fabs(was) > 1 &&
+                std::fabs(measured(file).volume / was - 1000) < 1e-6,
+            "its step reopened and its unit changed to cm: a thousand times the volume, from the design's own copy (\"" +
+                w.statusText().toStdString() + "\")");
+    }
+
+    // ---- the commands the first mesh section leaves out, each on its card
+    w.newDesign(); pump(5);
+    doc.transact("box", [&] { box = doc.addBox(40, 30, 20); });
+    w.refreshAll(); vp.setStandardView(0); vp.fitAll(); pump(10);
+    {
+      before = stateOf(doc);
+      if (run("mesh.tessellate", [&] { panel.setPicks("body", {refs::body(box)}); panel.setText("longest", "5"); panel.setFlag("keep", false); }))
+        settled("Body to Mesh, the body not kept", before);
+      const fc::FeatureId a = newest();
+      auto onA = [&] { panel.setPicks("mesh", {refs::body(a)}); };
+      auto atX20 = [&] { panel.setPicks("plane", {refs::plane(0, 2)}); panel.setText("offset", "20"); };
+
+      before = stateOf(doc);
+      // (Scored at 17, where no edge of the mesh runs already.)
+      if (run("mesh.planecut", [&] { onA(); atX20(); panel.setText("offset", "17"); panel.setChoice("keep", 3); }))
+        settled("Plane Cut, all of it scored", before);
+      check(doc.body().meshes().size() == 1 && std::fabs(measured(a).volume - 24000) < 1e-3 && measured(a).closed, "scored: one body, all its volume");
+
+      before = stateOf(doc);
+      if (run("mesh.planecut", [&] { onA(); atX20(); panel.setChoice("keep", 2); })) settled("Plane Cut, both sides kept", before);
+      const fc::FeatureId b = newest();
+      check(doc.body().meshes().size() == 2 && b != a && std::fabs(measured(a).volume - 12000) < 1e-3 && std::fabs(measured(b).volume - 12000) < 1e-3 &&
+                w.browser()->bodyCount() == 2,
+            "two bodies of half the volume each, both listed");
+      auto onB = [&] { panel.setPicks("mesh", {refs::body(b)}); };
+
+      // "Only in" means face groups of the mesh that was picked.
+      {
+        const auto found = doc.body().meshes().find(b);
+        const int far = found == doc.body().meshes().end() || found->second.groups.empty() ? 0 : found->second.groups.front();
+        vp.clearSelection();
+        w.runCommand("mesh.smooth"); pump(5);
+        onA(); panel.setPicks("groups", {refs::meshGroup(b, far)});
+        panel.flush(); pump(10);
+        const QString said = panel.error();
+        check(panel.running() && !panel.previewOk() && said == "Face group of another mesh",
+              "Smooth, only in a face group of the OTHER mesh, is refused: \"" + said.toStdString() + "\"");
+        panel.cancel(); pump(5);
+      }
+
+      before = stateOf(doc);
+      if (run("mesh.move", [&] { onB(); panel.setText("dx", "30"); panel.setFlag("copy", true); })) settled("Mesh Move, a copy 30 along X", before);
+      const fc::FeatureId c = newest();
+      check(doc.body().meshes().size() == 3 && c != b && std::fabs(measured(c).lo.X() - 50) < 1e-9 && std::fabs(measured(b).lo.X() - 20) < 1e-9,
+            "a third body 30 further along, the one it was copied from where it was");
+
+      before = stateOf(doc);
+      if (run("mesh.scale", [&] { onB(); panel.setText("s", "2"); })) settled("Mesh Scale, by two", before);
+      const fc::FeatureId scaleStep = doc.features().back().id;
+      check(std::fabs(measured(b).volume - 96000) < 1e-3, "eight times the volume");
+
+      // A step changed afterwards opens on what it was given.
+      {
+        const std::size_t n = doc.features().size();
+        w.editFeature(scaleStep); pump(10);
+        const bool reopened = panel.running() && panel.editing() == scaleStep && panel.args().picks("mesh").size() == 1 &&
+                              std::fabs(panel.args().number("s") - 2) < 1e-12;
+        panel.setText("s", "3"); panel.flush(); pump(10);
+        panel.accept(); pump(10);
+        const bool changed = !panel.running() && doc.features().size() == n && std::fabs(measured(b).volume - 324000) < 1e-3;
+        w.doUndo(); pump(10);
+        check(reopened && changed && std::fabs(measured(b).volume - 96000) < 1e-3,
+              "Edit Feature on the scale: its mesh and its factor are there; changed to 3 it is 27 times the volume, and Undo makes it 8 again");
+      }
+
+      before = stateOf(doc);
+      if (run("mesh.reverse", [&] { onA(); })) settled("Mesh Reverse", before);
+      check(std::fabs(measured(a).volume + 12000) < 1e-3, "inside out: its volume is negative");
+      vp.setSelection({refs::body(a)}); pump(5);
+      check(w.statusText().contains("Inside out"), "and its properties say so: " + w.statusText().toStdString());
+      before = stateOf(doc);
+      if (run("mesh.reverse", [&] { onA(); })) settled("Mesh Reverse, again", before);
+
+      before = stateOf(doc);
+      if (run("mesh.combine", [&] { onA(); panel.setPicks("tools", {refs::body(c)}); panel.setChoice("how", 3); })) settled("Mesh Combine, merged", before);
+      check(doc.body().meshes().size() == 2 && measured(a).pieces == 2 && std::fabs(measured(a).volume - 24000) < 1e-3, "one body of two pieces, the tool gone");
+
+      before = stateOf(doc);
+      if (run("mesh.separate", [&] { onA(); })) settled("Separate, into pieces", before);
+      check(doc.body().meshes().size() == 3 && measured(a).pieces == 1 && w.browser()->bodyCount() == 3, "three bodies again, each one piece");
+
+      before = stateOf(doc);
+      if (run("mesh.shell", [&] { onA(); panel.setText("thickness", "2"); })) settled("Mesh Shell, a wall of 2", before);
+      check(measured(a).volume < 12000 - 1 && measured(a).volume > 0 && measured(a).closed, "hollow: less volume, still closed");
+
+      before = stateOf(doc);
+      if (run("mesh.remesh", [&] { onB(); panel.setText("edge", "8"); })) settled("Remesh, to an edge of 8", before);
+      check(measured(b).closed && std::fabs(measured(b).volume - 96000) < 96, "the same shape in other faces");
+
+      // Saved by the window and opened by it: all three as they were.
+      const std::string whole = stateOf(doc);
+      const QString saved = dir + "/mesh-all.fcad";
+      const bool wrote = w.saveFile(saved);
+      w.newDesign(); pump(10);
+      const bool read = w.openFile(saved);
+      pump(20);
+      check(wrote && read && stateOf(doc) == whole && w.browser()->bodyCount() == 3, "saved and opened by the window, the three mesh bodies are as they were");
+    }
+
+    // ---- a design with no mesh in it, in every mesh format
+    w.newDesign(); pump(5);
+    doc.transact("box", [&] { doc.addBox(40, 30, 20); });
+    w.refreshAll(); pump(10);
+    {
+      QStringList bad;
+      for (const Kind& k : kinds) {
+        const QString path = dir + QString("/exact%1.%2").arg(k.text ? "-text" : "", k.ending);
+        QFile::remove(path);
+        fm::TriMesh back;
+        const bool ok = w.exportTo(path, k.text) && fm::readFile(path.toStdString(), back) && !back.empty();
+        const fm::Measure r = fm::measure(back);
+        if (!ok || !r.closed || std::fabs(r.volume - 24000) > 1) bad << QString("%1%2").arg(k.ending, k.text ? " text" : "");
+      }
+      const QString glb = dir + "/exact.glb", usda = dir + "/exact.usda";
+      QFile::remove(glb); QFile::remove(usda);
+      const bool others = w.exportTo(glb) && startsWith(glb, "glTF") && w.exportTo(usda) && startsWith(usda, "#usda");
+      check(bad.isEmpty() && others, "an exact box goes out in each mesh format and reads back closed, with its volume (" + bad.join(", ").toStdString() + ")");
+    }
+
+    // ---- a big one: a ball of more than a hundred thousand faces, timed
+    w.newDesign(); pump(5);
+    {
+      fc::FeatureId ball = 0;
+      doc.transact("ball", [&] { ball = doc.addSphere(gp_Pnt(0, 0, 0), 50); });
+      w.refreshAll(); vp.setStandardView(0); vp.fitAll(); pump(10);
+      QElapsedTimer t;
+      auto secs = [](qint64 ms) { return num(double(ms) / 1000) + " s"; };
+      vp.clearSelection();
+      w.runCommand("mesh.tessellate"); pump(5);
+      panel.setPicks("body", {refs::body(ball)}); panel.setFlag("keep", false);
+      int big = 0;
+      qint64 previewed = 0;
+      for (const char* deviation : {"0.004", "0.002", "0.001", "0.0005"}) {
+        panel.setText("deviation", deviation);
+        t.start();
+        panel.flush(); pump(5);
+        previewed = t.elapsed();
+        big = doc.body().meshes().empty() ? 0 : int(doc.body().meshes().rbegin()->second.mesh->t.size());
+        if (big >= 100000) break;
+      }
+      t.start();
+      panel.accept(); pump(5);
+      const qint64 accepted = t.elapsed();
+      const fc::FeatureId first = newest();
+      t.start();
+      vp.fitAll(); vp.repaint(); pump(5);
+      const qint64 drawn = t.elapsed();
+      const QPointF mid(vp.width() / 2.0, vp.height() / 2.0);
+      t.start();
+      mouse.move(mid); pump(5);
+      const qint64 hovered = t.elapsed();
+      w.setSelectionFilter(cmd::Accepts::Any);
+      vp.clearSelection();
+      t.start();
+      mouse.click(mid); pump(5);
+      const qint64 picked = t.elapsed();
+      const bool whole = vp.selectionKeys().size() == 1 && vp.selectionKeys().front() == refs::body(first);
+      check(big >= 100000 && measured(first).triangles == big && whole && previewed < 20000 && accepted < 20000 && drawn < 3000 &&
+                hovered < 3000 && picked < 5000,
+            "a ball of " + fc::countText(big) + " faces: previewed in " + secs(previewed) + ", accepted in " + secs(accepted) + ", drawn in " +
+                secs(drawn) + ", found by the cursor in " + secs(hovered) + ", picked whole in " + secs(picked));
+
+      vp.clearSelection();
+      const QString path = dir + "/ball.stl";
+      QFile::remove(path);
+      t.start();
+      const bool wrote = w.exportTo(path);
+      const qint64 written = t.elapsed();
+      t.start();
+      const bool opened = w.insertMesh(path);
+      pump(5); panel.flush(); pump(5);
+      const qint64 read = t.elapsed();
+      t.start();
+      panel.setFlag("ground", true); panel.flush(); pump(5);
+      const qint64 again = t.elapsed();
+      t.start();
+      if (opened) panel.accept();
+      pump(5);
+      const qint64 inserted = t.elapsed();
+      const fc::FeatureId file = newest();
+      check(wrote && opened && file != first && measured(file).triangles == big && std::fabs(measured(file).lo.Z()) < 1e-3 && written < 10000 &&
+                read < 30000 && again < 20000 && inserted < 20000,
+            "written as STL in " + secs(written) + "; inserted again: read and previewed in " + secs(read) + ", an option changed in " +
+                secs(again) + ", accepted in " + secs(inserted));
+
+      w.runCommand("mesh.reduce"); pump(5);
+      panel.setPicks("mesh", {refs::body(file)}); panel.setChoice("mode", 1); panel.setText("share", "0.5");
+      t.start();
+      panel.flush(); pump(5);
+      const qint64 reducing = t.elapsed();
+      t.start();
+      panel.accept(); pump(5);
+      const qint64 reduced = t.elapsed();
+      const int fewer = measured(file).triangles;
+      t.start();
+      w.doUndo(); pump(5);
+      const qint64 undone = t.elapsed();
+      t.start();
+      w.doRedo(); pump(5);
+      const qint64 redone = t.elapsed();
+      check(fewer <= big / 2 + 8 && fewer > big / 4 && measured(file).closed && measured(file).triangles == fewer && reducing < 60000 &&
+                reduced < 60000 && undone < 10000 && redone < 60000,
+            "reduced by half to " + fc::countText(fewer) + " faces: previewed in " + secs(reducing) + ", accepted in " + secs(reduced) +
+                ", Undo in " + secs(undone) + ", Redo in " + secs(redone));
+
+      const std::string whole2 = stateOf(doc);
+      const QString saved = dir + "/ball.fcad";
+      t.start();
+      const bool kept = w.saveFile(saved);
+      const qint64 save = t.elapsed();
+      const qint64 size = QFileInfo(saved).size();
+      w.newDesign(); pump(5);
+      t.start();
+      const bool back = w.openFile(saved);
+      pump(5);
+      const qint64 open = t.elapsed();
+      check(kept && back && stateOf(doc) == whole2 && save < 20000 && open < 120000,
+            "saved in " + secs(save) + " (" + std::to_string(size / 1000000) + " MB), opened in " + secs(open) + ", the two balls as they were");
+      // (Megabytes each: not left behind.)
+      QFile::remove(saved); QFile::remove(path);
+    }
+    w.showWorkspace("SOLID");
+    w.newDesign(); pump(10);
+  }
+
   // The verdict, after everything that can fail has had its turn.
   std::printf("\n%s (%d failure%s)\n", failures ? "SELFTEST FAILED" : "SELFTEST PASSED",
               failures, failures == 1 ? "" : "s");
@@ -5915,6 +6713,31 @@ int selfShot(const char* dir) {
   pump(60);
   mouse.click(vp.toScreen(gp_Pnt(400, 400, 400)));
   shot("model-with-timeline");
+  if (w.buildRunner() && w.buildRunner()->enabled() && qEnvironmentVariableIntValue("FACECAD_SYNC_BUILD") != 1) {
+    // A rebuild in the background, part way: the extrusion is being built
+    // again (the arc turning over its box), the round is still to come (faint,
+    // with a ring), the sketch before them is as it was. Every step is made
+    // slow for it; the picture is taken from inside the wait.
+    fc::Document& d = w.doc();
+    const fc::FeatureId pad = d.features()[1].id;
+    fc::Document::setSlowStepForTests(700);
+    QTimer snap;
+    snap.setSingleShot(true);
+    QObject::connect(&snap, &QTimer::timeout, &w, [&] {
+      if (!w.buildRunner()->waiting()) return;
+      w.timeline()->showBuildNow();
+      pump(260);                              // a part of a turn of the arc
+      shot("building-in-the-background");
+    });
+    snap.start(120);
+    d.transact("taller", [&] {
+      for (auto& q : d.feature(pad)->params) if (std::fabs(q.value - 10) < 1e-9) q.value = 11;
+    });
+    fc::Document::setSlowStepForTests(0);
+    w.doUndo();
+    w.refreshAll();
+    pump(60);
+  }
   w.showStepCard(w.doc().features()[1].id);
   pump(40);
   shot("step-card");

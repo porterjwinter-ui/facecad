@@ -1,4 +1,5 @@
 #include "CommandPanel.hpp"
+#include "Build.hpp"
 #include "Standards.hpp"
 
 #include <QMenu>
@@ -687,11 +688,15 @@ void CommandPanel::build(const QString& title, const QString& icon,
         });
         lay->addWidget(pick);
       }
-      connect(r.line, &QLineEdit::textEdited, this, [this, id] {
+      // (Typing goes on while a rebuild runs in the background -- the field is
+      // marked as one that may be typed into then -- but what is typed is
+      // read, against the design's names, only once that is over.)
+      connect(r.line, &QLineEdit::textEdited, this, [this, id] { build::whenIdle(this, [this, id] {
         if (Row* rr = row(id)) { rr->untouched = false; readRow(*rr); restyle(*rr); }
         schedule();
-      });
+      }); });
       connect(r.line, &QLineEdit::returnPressed, this, [this] { accept(); });
+      r.line->setProperty("buildTyping", true);
       r.line->setProperty("row", in.id);
       r.line->installEventFilter(this);
       addRow(r, in.label, box);
@@ -802,10 +807,11 @@ void CommandPanel::build(const QString& title, const QString& icon,
       r.line = new QLineEdit(in.text, this);
       r.line->setFixedHeight(kFieldHeight);
       r.widget = r.line;
-      connect(r.line, &QLineEdit::textEdited, this, [this] {
+      connect(r.line, &QLineEdit::textEdited, this, [this] { build::whenIdle(this, [this] {
         for (auto& rr : myRows) readRow(rr);
         schedule();
-      });
+      }); });
+      r.line->setProperty("buildTyping", true);
       addRow(r, in.label, r.line);
     }
     myRows.push_back(r);
@@ -1123,7 +1129,7 @@ bool CommandPanel::applyEdit(QString& why) {
   if (myEditDef && myEditDef->build) {
     std::vector<fc::FeatureId> before;
     for (const auto& g : myDoc.features()) before.push_back(g.id);
-    cmd::BuildCtx ctx{myDoc, myArgs, {}, &myBase};
+    cmd::BuildCtx ctx{myDoc, myArgs, {}, &myBase, myEditing};
     if (!myEditDef->build(ctx)) { why = ctx.why.isEmpty() ? QString("That cannot be built.") : ctx.why; return false; }
     std::vector<fc::FeatureId> made;
     for (const auto& g : myDoc.features())
@@ -1419,6 +1425,9 @@ bool CommandPanel::preview() {
 
 void CommandPanel::refresh() {
   if (!running() || myBuilding) return;
+  // The last preview is still being built in the background (Build.hpp):
+  // this one waits its turn, with whatever has been typed by then.
+  if (build::busy()) { myTimer->start(); return; }
   myTimer->stop();
   applyVisibility();
   // The picks have changed: the sizes nobody has set start where they suit.

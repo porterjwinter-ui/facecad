@@ -114,6 +114,8 @@ const std::vector<Family>& families() {
       {"slot", true, {{"Slot Center to Center", "centres"}, {"Slot Overall", "overall"}, {"Center Point Slot", "centre point"},
                       {"3-Point Arc Slot", "arc"}, {"Center Point Arc Slot", "centre arc"}}},
       {"spline", true, {{"Fit Point Spline", "fit points"}, {"Control Point Spline", "control points"}}},
+      {"chamfer", true, {{"Sketch Chamfer", "equal"}, {"Chamfer: Two Distances", "two lengths"},
+                         {"Chamfer: Distance and Angle...", "length angle"}}},
       {"plane", false, {{"Offset Plane", "offset"}, {"Plane at Angle", "angle"}, {"Midplane", "middle"}, {"Tangent Plane", "tangent"},
                         {"Plane Tangent to Face at Point", "tangent point"}, {"Plane Through Three Points", "3 points"},
                         {"Plane Through Two Edges", "2 edges"}, {"Plane Along Path", "path"}}},
@@ -169,13 +171,17 @@ std::vector<Entry> entries(const std::vector<QAction*>& actions, const QSet<QAct
     }
     return best;
   };
+  // (What belongs to a sketch, by the families: not offered outside one.)
+  QSet<QString> sketchOnly;
+  for (const Family& f : families())
+    if (f.sketch) for (const auto& m : f.of) sketchOnly.insert(QString::fromLatin1(m.first));
   struct Have { QAction* action; const cmd::Def* def; };
   std::vector<std::pair<QString, Have>> named;        // by word, the one that answers to it
   auto usable = [&](QAction* a, const cmd::Def* d) {
     if (!a || !a->isEnabled() || a->text().isEmpty() || a->objectName() == "Find Command") return false;
     // A command with a card cannot be run in a sketch; a sketch tool only there.
     if (sketching && d) return false;
-    if (!sketching && tools.contains(a)) return false;
+    if (!sketching && (tools.contains(a) || (!d && sketchOnly.contains(a->objectName())))) return false;
     return true;
   };
   for (QAction* a : actions) {

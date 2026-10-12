@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <functional>
 #include <string>
+#include <filesystem>
 #include <utility>
 #include <vector>
 
@@ -204,7 +205,8 @@ static void onAFace() {
       d.feature(hole)->props.erase("frame");
     });
     const gp_Pnt boss = highestFlat(d), bore = axisOfRadius(d, 2.5);
-    const std::string path = "/tmp/facecad_review_frame.fcad";
+    // (The machine's temporary folder: /tmp on Linux; Windows has no /tmp.)
+    const std::string path = (std::filesystem::temp_directory_path() / "facecad_review_frame.fcad").string();
     Document e;
     const bool saved = saveDocument(d, path).ok, loaded = saved && loadDocument(path, e).ok;
     check(loaded && !e.feature(topSketch)->props.count("frame") && !e.feature(hole)->props.count("frame") &&
@@ -763,7 +765,7 @@ static void builtOnSurvives() {
       const bool again = std::fabs(vol(d) - v2) < 1e-6 && namesOf(d) == names2;
       if (!back || !again) { ++t.undone; if (t.first.empty()) t.first = what + ": undo/redo does not give the same part back"; }
       if (t.made % 3 == 1) {
-        const std::string path = "/tmp/facecad_review_built_" + std::to_string(file++ % 4) + ".fcad";
+        const std::string path = (std::filesystem::temp_directory_path() / ("facecad_review_built_" + std::to_string(file++ % 4) + ".fcad")).string();
         Document e;
         const bool ok = saveDocument(d, path).ok && loadDocument(path, e).ok && std::fabs(vol(e) - v2) < 1e-6 && namesOf(e) == names2;
         if (!ok) { ++t.reopened; if (t.first.empty()) t.first = what + ": saved and opened, it is not the same part"; }

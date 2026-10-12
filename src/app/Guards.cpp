@@ -19,6 +19,7 @@
 // no longer in the model says "lost" -- it is not quietly dropped, and not
 // moved to something else.
 #include "MainWindow.hpp"
+#include "Build.hpp"
 
 #include "CommandPanel.hpp"
 #include "Qml.hpp"
@@ -125,6 +126,7 @@ void MainWindow::buildGuards() {
   myGuardLine->setPlaceholderText(">= 2");
   myGuardLine->setFixedWidth(78);
   myGuardLine->setToolTip(">= 2   <= 30");
+  myGuardLine->setProperty("buildTyping", true);     // typed into while a rebuild runs, too (Build.hpp)
   row->addWidget(myGuardNow);
   row->addWidget(myGuardLine);
   myGuardLine->installEventFilter(this);
@@ -186,6 +188,8 @@ bool MainWindow::measureGuard(Guard& g, const fc::Body& body) const {
 
 void MainWindow::updateGuards() {
   if (!myGuardCard) return;
+  // (Measured on the model: once the rebuild in the background is over.)
+  if (held("updateGuards", [this] { updateGuards(); })) return;
   myGuards = readGuards(myDoc);
   // Against the model as the document has it NOW: while a command previews,
   // or a size is being dragged, that is the model as it would become.
@@ -209,7 +213,8 @@ void MainWindow::updateGuards() {
     });
     liftCard(b);
     const std::size_t i = myGuardChips.size();
-    connect(b, &QPushButton::clicked, this, [this, i] { selectGuard(i); }, Qt::QueuedConnection);
+    connect(b, &QPushButton::clicked, this, [this, i] { build::whenIdle(this, [this, i] { selectGuard(i); }); },
+            Qt::QueuedConnection);
     myGuardChips.push_back(b);
   }
   std::vector<Viewport::GuardLine> lines;

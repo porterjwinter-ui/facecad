@@ -22,6 +22,7 @@
 // the lost edge where it was needs the model from before the break, which is
 // not kept.)
 #include "MainWindow.hpp"
+#include "Build.hpp"
 
 #include "Assist.hpp"
 #include "AppearancePanel.hpp"
@@ -322,12 +323,12 @@ void MainWindow::updateGaps() {
     });
     liftCard(b);
     const std::size_t i = myGapChips.size();
-    connect(b, &QPushButton::clicked, this, [this, i] {
+    connect(b, &QPushButton::clicked, this, [this, i] { build::whenIdle(this, [this, i] {
       if (i >= myGaps.size() || !mySketch->active()) return;
       const auto g = myGaps[i];
       if (mySketch->joinPoints(g.a, g.pa, g.b, g.pb)) status("Gap closed");
       myViewport->update();
-    }, Qt::QueuedConnection);
+    }); }, Qt::QueuedConnection);
     myGapChips.push_back(b);
   }
   myGaps.clear();

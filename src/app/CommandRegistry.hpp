@@ -178,6 +178,10 @@ struct BuildCtx {
   // and a build that measures from it (where a face is, which edges ring it)
   // measures the result of what it is about to redo.
   const fc::Body* base = nullptr;
+  // The step being changed, 0 while a new one is made: for a build that has
+  // to tell what that step already holds (the mesh an inserted file gave it)
+  // from what it would read afresh.
+  fc::FeatureId editing = 0;
   const fc::Body& body() const { return base ? *base : doc.body(); }
   // The bodies of that model.
   std::vector<std::pair<fc::FeatureId, TopoDS_Shape>> bodies() const { return doc.bodyParts(body()); }

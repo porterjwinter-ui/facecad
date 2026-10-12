@@ -52,6 +52,10 @@ static double volumeOf(const Document& d) {
 }
 using namespace fc::sketch;
 
+// A file of this name in the machine's temporary folder: /tmp on Linux, as it
+// always was here; Windows has no /tmp.
+static std::string tmpFile(const std::string& name) { return (std::filesystem::temp_directory_path() / name).string(); }
+
 static int failures = 0;
 static void check(bool ok, const std::string& what) {
   std::printf("  %-66s %s\n", what.c_str(), ok ? "ok" : "FAIL");
@@ -598,7 +602,7 @@ int main(int argc, char** argv) {
   // check with a confusing message, so cover them all explicitly.
   {
     auto roundTrip = [&](const char* what, Document& d) {
-      const std::string p = std::string("/tmp/facecad_rt_") + what + ".fcad";
+      const std::string p = tmpFile(std::string("facecad_rt_") + what + ".fcad");
       const double v0 = volumeOf(d);
       const std::size_t n0 = d.body().faceCount();
       IoResult sr = saveDocument(d, p);
@@ -633,7 +637,7 @@ int main(int argc, char** argv) {
       d.addFilletByKeys({e}, 2.0, true); d.transact("f", []{});
       d.addBox(5,5,5, gp_Pnt(200,0,0)); d.transact("b", []{});
       d.transact("roll", [&]{ d.setMarker(1); });
-      const std::string p = "/tmp/facecad_rt_rolledback.fcad";
+      const std::string p = tmpFile("facecad_rt_rolledback.fcad");
       const IoResult sr = saveDocument(d, p);
       check(sr.ok, "rolled back: saves" + (sr.ok ? std::string() : " -- " + sr.error));
       Document back;
@@ -696,10 +700,10 @@ int main(int argc, char** argv) {
     auto rep = d.transact("pad on XZ", []{});
     check(rep.ok, "a sketch on XZ pads before saving");
 
-    IoResult sr = saveDocument(d, "/tmp/facecad_rt_plane.fcad");
+    IoResult sr = saveDocument(d, tmpFile("facecad_rt_plane.fcad"));
     check(sr.ok, "the plane-placed document saves");
     Document back;
-    IoResult lr = loadDocument("/tmp/facecad_rt_plane.fcad", back);
+    IoResult lr = loadDocument(tmpFile("facecad_rt_plane.fcad"), back);
     check(lr.ok, std::string("it loads") + (lr.ok ? "" : " -- " + lr.error));
     if (lr.ok) {
       const gp_Pln pl = back.sketchPlane(sk);
@@ -880,7 +884,7 @@ int main(int argc, char** argv) {
         "        {\"name\": \"dy\", \"value\": 20, \"expression\": \"\"},\n        {\"name\": \"dz\", \"value\": 30, \"expression\": \"\"},\n"
         "        {\"name\": \"x\", \"value\": 0, \"expression\": \"\"},\n        {\"name\": \"y\", \"value\": 0, \"expression\": \"\"},\n"
         "        {\"name\": \"z\", \"value\": 0, \"expression\": \"\"}\n      ],\n      \"refs\": []\n    }\n  ]\n}\n";
-    const std::string po = "/tmp/facecad_rt_before-mesh.fcad";
+    const std::string po = tmpFile("facecad_rt_before-mesh.fcad");
     writeAll(po, old);
     Document was;
     const IoResult lo = loadDocument(po, was);
@@ -906,7 +910,7 @@ int main(int argc, char** argv) {
       d.feature(cut)->planeNormal = gp_Dir(1, 0, 0);
     });
     d.transact("name", [&] { d.setBodyName(file, "Scan"); });
-    const std::string pm = "/tmp/facecad_rt_mesh.fcad";
+    const std::string pm = tmpFile("facecad_rt_mesh.fcad");
     const IoResult sm = saveDocument(d, pm);
     Document e;
     const IoResult lm = sm.ok ? loadDocument(pm, e) : IoResult();
@@ -925,7 +929,7 @@ int main(int argc, char** argv) {
     std::string named;
     for (const auto& b : e.bodies()) if (b.id == file) named = b.name;
     check(named == "Scan", "and its name");
-    const std::string pm2 = "/tmp/facecad_rt_mesh2.fcad";
+    const std::string pm2 = tmpFile("facecad_rt_mesh2.fcad");
     check(lm.ok && saveDocument(e, pm2).ok && readAll(pm2) == readAll(pm), "save -> open -> save is the same file");
   }
 

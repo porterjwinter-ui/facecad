@@ -4,7 +4,22 @@ add_test(NAME kernel COMMAND test_kernel)
 
 add_executable(test_interop test_interop.cpp)
 target_link_libraries(test_interop PRIVATE fckernel)
-add_test(NAME interop COMMAND test_interop)
+# It imports OpenCASCADE's sample shapes: /usr/share/opencascade/data/occ on
+# the machine this was written on, the test's own default. Elsewhere they are
+# looked for under the prefix that OpenCASCADE is installed in. (A package may
+# leave them out; the test says so and checks the rest.)
+if(NOT FACECAD_LOCAL AND OpenCASCADE_INSTALL_PREFIX)
+  find_path(FACECAD_OCCT_SAMPLES CrankArm.brep
+            PATHS "${OpenCASCADE_INSTALL_PREFIX}/share/opencascade/data/occ"
+                  "${OpenCASCADE_INSTALL_PREFIX}/share/opencascade/data"
+                  "${OpenCASCADE_INSTALL_PREFIX}/data/occ"
+            NO_DEFAULT_PATH)
+endif()
+if(FACECAD_OCCT_SAMPLES)
+  add_test(NAME interop COMMAND test_interop "${FACECAD_OCCT_SAMPLES}")
+else()
+  add_test(NAME interop COMMAND test_interop)
+endif()
 
 add_executable(test_sketch test_sketch.cpp)
 target_link_libraries(test_sketch PRIVATE fcsketch)

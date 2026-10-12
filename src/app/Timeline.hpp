@@ -25,6 +25,7 @@
 #include <QPointer>
 #include <QVariant>
 #include <QWidget>
+#include <algorithm>
 #include <vector>
 #include "Document.hpp"
 
@@ -56,6 +57,23 @@ public:
   // does, and says everything that is on it, by the scene's property names.
   void setFaced(bool on) { myFaced = on; update(); }
   void describe(QVariantMap& into) const;
+
+  // A rebuild running in the background (Build.hpp): the steps from `first`
+  // are being built again, `at` is the one in hand (its id is `id`; -1 before
+  // the first has begun), `upTo` is one past the last. `first` < 0: none.
+  // The strip shows it once it has gone on for a moment: the steps still to
+  // come dimmed, each with a small ring; the one in hand with an arc turning
+  // over its box; the ones done as they always are. A rebuild that is over
+  // sooner shows nothing.
+  void setBuild(int first, int at, int upTo, fc::FeatureId id);
+  // The step being built now, and how many are still to come; 0 when no
+  // rebuild is running in the background.
+  fc::FeatureId buildingStep() const { return myBuildFirst >= 0 ? myBuildId : 0; }
+  int  waitingSteps() const { return myBuildFirst >= 0 ? std::max(0, myBuildUpTo - std::max(myBuildAt, myBuildFirst - 1) - 1) : 0; }
+  // Whether the strip is showing it (it has gone on long enough).
+  bool buildShown() const { return myBuildShown; }
+  // For tests and pictures: show it at once, without the moment's wait.
+  void showBuildNow();
 
 signals:
   void painted();                    // it was asked to paint: something on it may have changed
@@ -131,6 +149,17 @@ private:
   // Icons as pictures a scene can show, made again when the mode changes.
   QString picture(const QString& name, int size) const;
   mutable QHash<QString, QString> myPictures;
+  // The rebuild in the background, as last told (setBuild).
+  int                myBuildFirst = -1, myBuildAt = -1, myBuildUpTo = -1;
+  fc::FeatureId      myBuildId = 0;
+  bool               myBuildShown = false;
+  class QTimer*      myBuildTimer = nullptr;
+  int                buildStateOf(const Node& n) const;   // 0 nothing, 8 still to come, 16 in hand
+  // The marker and the number of steps, as they were when the design could
+  // last be looked at: while it is being rebuilt it cannot.
+  std::size_t        markerNow() const;
+  std::size_t        countNow() const;
+  mutable std::size_t myMarkerSeen = 0, myCountSeen = 0;
   bool               myDraggingMarker = false;
   int                myDraggingNode = -1;
   int                myDropSlot = -1;

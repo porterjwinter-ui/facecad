@@ -65,6 +65,10 @@ ValueField::ValueField(QWidget* parent) : QWidget(parent) {
 
   myLine->setFixedWidth(84);
   myLine->setAlignment(Qt::AlignRight);
+  // May be typed into while a rebuild runs in the background (Build.hpp):
+  // what is typed is tried on the sketch a moment later (ValueEditor), which
+  // waits for the rebuild.
+  myLine->setProperty("buildTyping", true);
   myLock->setAutoRaise(true);
   myLock->setFixedSize(20, 20);
   myLock->setToolTip("locked - click to release this value");

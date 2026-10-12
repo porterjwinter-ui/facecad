@@ -7,6 +7,7 @@
 // numbers appear on it, each saying where it lives; type in one and the model
 // follows, without the sketch or the step being opened.
 #include "MainWindow.hpp"
+#include "Build.hpp"
 
 #include "Assist.hpp"
 #include "AppearancePanel.hpp"
@@ -344,7 +345,11 @@ void MainWindow::updateSizes() {
     auto* chip = new SizeChip(myViewport);
     liftCard(chip);
     const std::size_t i = mySizeChips.size();
-    connect(chip, &SizeChip::edited, this, [this, i](QString text) { applySize(i, text); }, Qt::QueuedConnection);
+    // (Both of these come a turn later: if a rebuild is running in the
+    // background by then, when it is over.)
+    connect(chip, &SizeChip::edited, this, [this, i](QString text) {
+      build::whenIdle(this, [this, i, text] { applySize(i, text); });
+    }, Qt::QueuedConnection);
     connect(chip, &SizeChip::scrubbed, this, [this, i](QString text) { previewSize(i, text); });
     connect(chip, &SizeChip::scrubDone, this, [this](bool changed) {
       if (mySizeTimer) mySizeTimer->stop();
@@ -357,7 +362,9 @@ void MainWindow::updateSizes() {
       myViewport->setGhost(TopoDS_Shape());
       updateGuards();                    // as the model is, not as the look had it
     });
-    connect(chip, &SizeChip::named, this, [this, i](QString name) { nameSize(i, name); }, Qt::QueuedConnection);
+    connect(chip, &SizeChip::named, this, [this, i](QString name) {
+      build::whenIdle(this, [this, i, name] { nameSize(i, name); });
+    }, Qt::QueuedConnection);
     connect(chip, &SizeChip::pointedAt, this, [this, i](bool on) { myViewport->setHotSizeLine(on ? int(i) : -1); });
     mySizeChips.push_back(chip);
   }
@@ -511,13 +518,19 @@ void MainWindow::previewSize(std::size_t index, const QString& text) {
     mySizeTimer = new QTimer(this);
     mySizeTimer->setSingleShot(true);
     mySizeTimer->setInterval(25);
-    connect(mySizeTimer, &QTimer::timeout, this, [this] { runSizePreview(); });
+    connect(mySizeTimer, &QTimer::timeout, this, [this] {
+      // (The last look is still being built in the background: this one
+      // waits its turn, and by then is of wherever the cursor has got to.)
+      if (build::busy()) { mySizeTimer->start(); return; }
+      runSizePreview();
+    });
   }
   if (!mySizeTimer->isActive()) mySizeTimer->start();
 }
 
 // The look itself. False when there is nothing to look at now.
 bool MainWindow::runSizePreview() {
+      if (build::busy()) return false;
       if (mySizePending >= mySizes.size() || mySketch->active() || myPanel->running() || myDoc.previewing()) return false;
       const SizeRef s = mySizes[mySizePending];
       QString why;
@@ -578,6 +591,7 @@ void MainWindow::updateAltMeasure() {
   // The cursor on the figure itself: it stays where it is, to be clicked
   // (which pins that distance as a guard) -- what is under it is not what is
   // being measured to.
+  if (held("updateAltMeasure", [this] { updateAltMeasure(); })) return;
   if (myAltOn && myAltHeld && myViewport->measureFigure().contains(myAltCursor)) return;
   bool on = false;
   if (myAltHeld && !mySketch->active() && !myPanel->running() &&

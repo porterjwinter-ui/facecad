@@ -22,8 +22,13 @@ void registerLineIcons();
 int main(int argc, char** argv) {
   // OCCT here is a GLX build, so the window must be an X window (XWayland on a
   // Wayland desktop) and Qt must make its GL context through GLX.
+#if defined(__linux__)
   qputenv("QT_QPA_PLATFORM", "xcb");
   qputenv("QT_XCB_GL_INTEGRATION", "xcb_glx");
+#endif
+  // (Not Linux: there is no X to insist on. Windows and macOS each have one
+  // window system and one way to an OpenGL context -- WGL, NSOpenGL -- which
+  // is the one their OCCT is built for and the one Qt uses unasked.)
 
   QSurfaceFormat fmt;
   fmt.setDepthBufferSize(24);

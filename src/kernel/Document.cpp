@@ -9,7 +9,9 @@
 #include <cstring>
 #include <cerrno>
 #include <cstdlib>
-#include <unistd.h>
+#if defined(__linux__)
+#include <unistd.h>   // gettid(), for the watchdog's timer; nothing else here needs it
+#endif
 #include <ctime>
 #include <csignal>
 #include <Standard_ErrorHandler.hxx>
@@ -59,7 +61,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <exception>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -79,6 +83,7 @@ const bool kSignalsGuarded = [] { OSD::SetSignal(Standard_False); return true; }
 // interrupted half done, and is there only because the alternative is an
 // application that never comes back.
 // FACECAD_KERNEL_SECONDS sets the limit (default 45).
+#if defined(__linux__)
 struct Watchdog {
   timer_t id{};
   bool made = false;
@@ -146,6 +151,84 @@ struct Watchdog {
     fc::gKernelStop = 0;
   }
 };
+#else
+// Not Linux (macOS, Windows): a timer that interrupts one chosen thread is a
+// Linux thing (timer_create with SIGEV_THREAD_ID, a real-time signal). Here
+// only the first of the two steps is taken: a thread of its own waits out the
+// limit and raises the stop flag, which the kernel's long operations look at
+// as they work, and the feature is reported as having taken too long, as on
+// Linux. The second step is not there: an operation that never looks at the
+// flag is not thrown out, and runs until it ends by itself. That is the
+// honest half -- the half that leaves the kernel's data in order -- and it is
+// what stops most runaway features on Linux too.
+struct Watchdog {
+  static inline std::atomic<int> expired{0};
+  // One clock for the process, as the flags it raises are the process's (one
+  // rebuild runs at a time: see below). It is never destroyed and its thread
+  // never joined: the thread sleeps until the program ends, and nothing it
+  // touches is taken away under it on the way out.
+  struct Clock {
+    std::mutex m;
+    std::condition_variable cv;
+    bool armed = false;
+    unsigned long turn = 0;                           // which arm() the deadline is of
+    std::chrono::steady_clock::time_point at;
+  };
+  static Clock& clock() {
+    static Clock* const c = [] {
+      Clock* k = new Clock;
+      try {
+        std::thread([k] {
+          std::unique_lock<std::mutex> lock(k->m);
+          for (;;) {
+            if (!k->armed) { k->cv.wait(lock); continue; }
+            const unsigned long turn = k->turn;
+            const auto at = k->at;
+            // Woken early: disarmed, or armed again for the next feature.
+            if (k->cv.wait_until(lock, at, [&] { return !k->armed || k->turn != turn; })) continue;
+            // The limit has passed and the same feature is still being built.
+            expired = 1;
+            fc::gKernelStop = 1;
+            k->armed = false;
+          }
+        }).detach();
+      } catch (...) {}      // no thread to be had: no time limit, as on Linux with no timer
+      return k;
+    }();
+    return *c;
+  }
+  // The same limit, set the same way, as on Linux above.
+  static double limit() {
+    static const double s = [] {
+      const char* v = std::getenv("FACECAD_KERNEL_SECONDS");
+      const double x = v ? fc::numberOr(v, 45.0) : 45.0;
+      return x > 0 ? x : 45.0;
+    }();
+    return s;
+  }
+  void arm() {
+    Clock& c = clock();
+    std::lock_guard<std::mutex> lock(c.m);
+    expired = 0;
+    fc::gKernelStop = 0;
+    c.at = std::chrono::steady_clock::now() +
+           std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(limit()));
+    c.armed = true;
+    ++c.turn;
+    c.cv.notify_one();
+  }
+  void disarm() {
+    Clock& c = clock();
+    std::lock_guard<std::mutex> lock(c.m);
+    c.armed = false;
+    ++c.turn;
+    c.cv.notify_one();
+    // The flag is this feature's: kernel calls made outside a rebuild must
+    // not find it still up.
+    fc::gKernelStop = 0;
+  }
+};
+#endif
 thread_local Watchdog gWatchdog;
 // (A watchdog of its own for each thread that builds: its timer is aimed at
 // the thread that armed it, the signal is handled on that thread, and the
@@ -1817,7 +1900,7 @@ RecomputeReport Document::recomputeFrom(bool rebaseline) {
     // the body at its end.
     MeshParts meshes = cur.meshes();
     // What is said when a step for exact bodies is aimed at one of them.
-    static const char* const kNotForMesh = "that is a mesh body - turn it into a solid first";
+    static const char* const kNotForMesh = "Not for a mesh body";
     // Whatever names its bodies in a list (a move, a combine, a pattern, a
     // surface edit) is refused here, before the kernel is handed a body it
     // cannot find. Removing a body, and putting one in a part, are not
@@ -4036,17 +4119,19 @@ RecomputeReport Document::transact(const std::string& label,
   // One inside another is part of the outer one: it is the outer that
   // rebuilds, and commits or puts everything back. (Committed on its own, the
   // inner step stayed on the undo stack when the outer was refused.)
-  if (myInTransaction) {
-    edit();
-    RecomputeReport inner;
-    inner.ok = true;
-    return inner;
-  }
+  // (Before anything else -- before the edit of one inside another is run,
+  // too: the rebuild that is running may be that outer one's.)
   if (refusedWhileBuilding("an edit")) {
     RecomputeReport busy;
     busy.ok = false;
     busy.error = "Building";
     return busy;
+  }
+  if (myInTransaction) {
+    edit();
+    RecomputeReport inner;
+    inner.ok = true;
+    return inner;
   }
   if (myInPreview) endPreview();
   Snapshot before = capture(label);
@@ -4103,8 +4188,8 @@ RecomputeReport Document::transact(const std::string& label,
 
 void Document::transactNotes(const std::string& label, const std::function<void()>& edit) {
   // Inside a transaction it is part of that one, which rebuilds anyway.
-  if (myInTransaction) { edit(); return; }
   if (refusedWhileBuilding("a note")) return;
+  if (myInTransaction) { edit(); return; }
   if (myInPreview) endPreview();
   const auto before = myProps;
   try { edit(); }
@@ -4315,11 +4400,19 @@ std::size_t Document::indexOf(FeatureId id) const {
 
 std::vector<FeatureId> Document::dependents(FeatureId id) const {
   std::vector<FeatureId> out;
+  // A body after the first that one step leaves -- the far pieces of a split,
+  // of a mesh taken apart -- answers to the step's id with a count on top
+  // (bodyParts): a step aimed at one of those is built on that step too.
+  // (It was not, and deleting the step was refused for the step left aimed
+  // at a body that was gone.)
+  auto itsBody = [&](FeatureId body) {
+    return body == id || (body >> 20 != 0 && (body & ((FeatureId(1) << 20) - 1)) == id);
+  };
   auto listed = [&](const Feature& f, const char* prop) {
     auto it = f.props.find(prop);
     if (it == f.props.end()) return false;
     const auto ids = idList(it->second);
-    return std::find(ids.begin(), ids.end(), id) != ids.end();
+    return std::any_of(ids.begin(), ids.end(), itsBody);
   };
   for (const auto& f : myFeatures) {
     if (f.id == id) continue;
@@ -4339,7 +4432,7 @@ std::vector<FeatureId> Document::dependents(FeatureId id) const {
     // features a pattern repeats, the bodies a move or a mirror is aimed at.
     if (listed(f, "features") || listed(f, "tools") || listed(f, "bodies")) uses = true;
     if (auto it = f.props.find("target"); it != f.props.end() && !it->second.empty() &&
-        FeatureId(std::strtoull(it->second.c_str(), nullptr, 10)) == id) uses = true;
+        itsBody(FeatureId(std::strtoull(it->second.c_str(), nullptr, 10)))) uses = true;
     if (uses) out.push_back(f.id);
   }
   return out;

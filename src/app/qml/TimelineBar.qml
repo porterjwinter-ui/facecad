@@ -46,6 +46,7 @@ Item {
     property color onAccent: "#ffffff"
     readonly property int corner: 9
     readonly property color hoverInk: theme.hover
+    readonly property color accentInk: theme.accent
     readonly property color clear: Qt.rgba(hoverInk.r, hoverInk.g, hoverInk.b, 0)
 
     // A rounded outline in dashes: a step that is turned off, a group being drawn.
@@ -145,6 +146,12 @@ Item {
             readonly property bool hot: (standing & 1) !== 0
             readonly property bool sel: (standing & 2) !== 0
             readonly property bool out: (standing & 4) !== 0
+            // A rebuild in the background: this step is still to be built
+            // again (the whole box is faint), or is the one being built (its
+            // icon makes way for the turning arc drawn over it, below).
+            readonly property bool waiting: (standing & 8) !== 0
+            readonly property bool building: (standing & 16) !== 0
+            opacity: waiting ? 0.45 : 1.0
             readonly property int badge: modelData.badge
             readonly property bool off: badge === 3
             readonly property bool flagged: badge === 1 || badge === 2
@@ -191,7 +198,7 @@ Item {
                 x: 5; y: 5
                 width: node.width - 10; height: node.height - 10
                 source: node.modelData.icon
-                opacity: node.out ? 0.35 : node.off ? 0.55 : 1.0
+                opacity: node.building ? 0.25 : node.out ? 0.35 : node.off ? 0.55 : 1.0
             }
             // Turned off: struck through.
             Shape {
@@ -215,6 +222,70 @@ Item {
                 color: node.badge === 1 ? theme.error : root.warn
                 border.width: 1.5
                 border.color: theme.surface
+            }
+        }
+    }
+
+    // A rebuild in the background, over the steps it is rebuilding: a small
+    // hollow ring on each that is still to come, and on the one being built
+    // an arc that turns for as long as it takes. Made only for those steps,
+    // and only while it runs.
+    Repeater {
+        model: root.nodes
+        delegate: Item {
+            id: busy
+            required property var modelData
+            required property int index
+            readonly property int standing: root.states[index] === undefined ? 0 : root.states[index]
+            readonly property bool waiting: (standing & 8) !== 0
+            readonly property bool building: (standing & 16) !== 0
+            x: modelData.x; y: modelData.y; width: modelData.w; height: modelData.h
+            visible: waiting || building
+            Rectangle {
+                visible: busy.waiting
+                x: busy.width - width - 4; y: busy.height - height - 4
+                width: 8; height: 8
+                radius: 4
+                color: theme.surface
+                border.width: 1.5
+                border.color: root.nodeLine
+            }
+            Loader {
+                active: busy.building
+                anchors.centerIn: parent
+                width: 20; height: 20
+                sourceComponent: Item {
+                    // The whole turn, faintly, and the arc going round it.
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        radius: width / 2
+                        color: "transparent"
+                        border.width: 2
+                        border.color: Qt.rgba(root.accentInk.r, root.accentInk.g, root.accentInk.b, 0.22)
+                    }
+                    Shape {
+                        anchors.fill: parent
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            strokeColor: theme.accent
+                            strokeWidth: 2
+                            capStyle: ShapePath.RoundCap
+                            fillColor: "transparent"
+                            PathAngleArc {
+                                centerX: 10; centerY: 10
+                                radiusX: 8; radiusY: 8
+                                startAngle: -90; sweepAngle: 110
+                            }
+                        }
+                        RotationAnimator on rotation {
+                            from: 0; to: 360
+                            duration: 900
+                            loops: Animation.Infinite
+                            running: true
+                        }
+                    }
+                }
             }
         }
     }

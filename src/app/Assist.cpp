@@ -1,4 +1,5 @@
 #include "Assist.hpp"
+#include "Build.hpp"
 
 #include "Icons.hpp"
 #include "Theme.hpp"
@@ -67,7 +68,11 @@ ActionPill::ActionPill(QWidget* parent) : QmlCard("ActionPill.qml", parent) {
 }
 
 void ActionPill::pressed(int index) {
-  if (index >= 0 && index < myActions.size() && myActions[index]) myActions[index]->trigger();
+  // (Told a turn after the press: if a rebuild is running in the background
+  // by then, the command waits until it is over.)
+  build::whenIdle(this, [this, index] {
+    if (index >= 0 && index < myActions.size() && myActions[index]) myActions[index]->trigger();
+  });
 }
 
 void ActionPill::setActions(const QList<QAction*>& actions, QAction* first, const QString& note) {
@@ -158,9 +163,17 @@ StepCard::StepCard(QWidget* parent) : QFrame(parent) {
   myToggle = button("Off", false);
   col->addLayout(foot);
   // Each closes the card first: what it does rebuilds the timeline under it.
-  connect(edit, &QToolButton::clicked, this, [this] { const auto id = myInfo.id; hide(); emit this->edit(id); }, Qt::QueuedConnection);
-  connect(roll, &QToolButton::clicked, this, [this] { const auto id = myInfo.id; hide(); emit rollHere(id); }, Qt::QueuedConnection);
-  connect(myToggle, &QToolButton::clicked, this, [this] { const auto id = myInfo.id; hide(); emit toggle(id); }, Qt::QueuedConnection);
+  // (And each comes a turn after its click: if a rebuild is running in the
+  // background by then, when that is over.)
+  connect(edit, &QToolButton::clicked, this, [this] {
+    build::whenIdle(this, [this] { const auto id = myInfo.id; hide(); emit this->edit(id); });
+  }, Qt::QueuedConnection);
+  connect(roll, &QToolButton::clicked, this, [this] {
+    build::whenIdle(this, [this] { const auto id = myInfo.id; hide(); emit rollHere(id); });
+  }, Qt::QueuedConnection);
+  connect(myToggle, &QToolButton::clicked, this, [this] {
+    build::whenIdle(this, [this] { const auto id = myInfo.id; hide(); emit toggle(id); });
+  }, Qt::QueuedConnection);
 
   myHide = new QTimer(this);
   myHide->setSingleShot(true);
@@ -423,7 +436,7 @@ bool CommandSearch::run() {
     remember();
     hide();
     emit closed();
-    QTimer::singleShot(0, this, [this, line] { emit lineEntered(line); });
+    QTimer::singleShot(0, this, [this, line] { build::whenIdle(this, [this, line] { emit lineEntered(line); }); });
     return true;
   }
   QTreeWidgetItem* it = myList->currentItem();
@@ -437,11 +450,11 @@ bool CommandSearch::run() {
   const int row = myList->indexOfTopLevelItem(it);
   if (row >= 0 && row < int(myHits.size()) && !myHits[std::size_t(row)].word.isEmpty()) {
     const QString word = myHits[std::size_t(row)].word;
-    QTimer::singleShot(0, this, [this, word] { emit lineEntered(word); });
+    QTimer::singleShot(0, this, [this, word] { build::whenIdle(this, [this, word] { emit lineEntered(word); }); });
     return true;
   }
   // After the card has gone: the command may want the canvas at once.
-  QTimer::singleShot(0, a, [a] { a->trigger(); });
+  QTimer::singleShot(0, a, [a] { build::whenIdle(a, [a] { a->trigger(); }); });
   return true;
 }
 
@@ -704,7 +717,7 @@ GuardCard::GuardCard(QWidget* parent) : QFrame(parent) {
   connect(myList, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it, int column) {
     const int row = myList->indexOfTopLevelItem(it);
     if (row < 0) return;
-    if (column == 1) emit removed(row); else emit picked(row);
+    build::whenIdle(this, [this, row, column] { if (column == 1) emit removed(row); else emit picked(row); });
   }, Qt::QueuedConnection);
   // Drawn with Qt Quick, by a face that lies over it (Qml.hpp): the heading
   // in the colour of how the guards stand, and a row for each.

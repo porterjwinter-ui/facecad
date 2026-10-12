@@ -23,6 +23,7 @@
 #include <TopoDS.hxx>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <random>
 #include <string>
 
@@ -51,7 +52,12 @@ int main(int argc, char** argv) {
   // (Long enough, though, that a step is not stopped just because the tests
   // beside this one have the processor: stopped in one build and not in the
   // next, the two builds differ and nothing is wrong.)
+#if defined(_WIN32)
+  // Windows has no setenv(): the same, set only when not already set, said its way.
+  if (!std::getenv("FACECAD_KERNEL_SECONDS")) _putenv_s("FACECAD_KERNEL_SECONDS", "20");
+#else
   setenv("FACECAD_KERNEL_SECONDS", "20", 0);
+#endif
   const int runs = argc > 1 ? std::atoi(argv[1]) : 30;
   const int steps = argc > 2 ? std::atoi(argv[2]) : 12;
   int problems = 0, tried = 0, failed = 0, unnamed = 0;

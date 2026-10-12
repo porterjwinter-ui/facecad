@@ -13,13 +13,21 @@
 #include <Message_ProgressRange.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopoDS_Shape.hxx>
+#include <atomic>
 #include <csignal>
 
 namespace fc {
 
 // Raised when the operation in hand has run past its time; lowered when the
 // next one starts. Written from a signal handler, hence the type.
+#if defined(__linux__)
 extern volatile std::sig_atomic_t gKernelStop;
+#else
+// Not Linux: there it is raised by another thread instead (the watchdog's
+// clock, Document.cpp), and a flag two threads share is an atomic. It reads
+// and is set the same way.
+extern std::atomic<int> gKernelStop;
+#endif
 
 // What to hand a kernel algorithm that takes a progress range -- every
 // BRepBuilderAPI_MakeShape::Build() does, and the booleans' constructors. It

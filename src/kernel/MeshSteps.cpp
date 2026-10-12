@@ -250,9 +250,19 @@ std::string runMeshStep(const Feature& f, MeshParts& meshes, MeshStepIO& io) {
     } else if (op == "reduce") {
       mesh::ReduceOptions o;
       const int mode = int(f.p("mode"));
-      if (mode == 0) o.triangles = std::max(4, int(std::lround(f.p("count"))));
-      else if (mode == 1) o.ratio = std::clamp(f.p("share"), 1e-6, 1.0);
-      else o.deviation = std::max(f.p("tolerance"), 0.0);
+      // What was typed is what is done, or it is refused: a count below the
+      // four faces a closed mesh needs, or a share outside 0 to 1, was
+      // quietly taken for the nearest value that could be used.
+      if (mode == 0) {
+        if (f.p("count") < 4) return "Faces: 4 or more";
+        o.triangles = int(std::lround(f.p("count")));
+      } else if (mode == 1) {
+        if (!(f.p("share") > 0 && f.p("share") <= 1)) return "Share: above 0, to 1";
+        o.ratio = f.p("share");
+      } else {
+        if (!(f.p("tolerance") > 0)) return "Tolerance is not above 0";
+        o.deviation = f.p("tolerance");
+      }
       o.creaseDeg = f.p("crease", 30 * M_PI / 180) * 180 / M_PI;
       mesh::reduce(m, o);
       if (m.empty()) return "Nothing left";
@@ -341,9 +351,10 @@ std::string runMeshStep(const Feature& f, MeshParts& meshes, MeshStepIO& io) {
     } else if (op == "scale") {
       const double sx = f.p("sx", 1), sy = f.p("sy", 1), sz = f.p("sz", 1);
       if (sx == 0 || sy == 0 || sz == 0) return "Factor is 0";
+      // (An odd number of negative factors turns a mesh inside out, and
+      // mesh::scale puts that right itself: turned again here, a mesh
+      // mirrored by a factor of -1 came out facing inward.)
       mesh::scale(m, sx, sy, sz, gp_XYZ(f.p("ox"), f.p("oy"), f.p("oz")));
-      // Turned inside out by an odd number of negative factors: put right.
-      if (sx * sy * sz < 0) mesh::reverse(m);
       put(target, std::move(m), "Scaled");
     } else if (op == "move") {
       gp_Trsf by;

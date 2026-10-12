@@ -45,7 +45,8 @@ void Preferences::load() {
   darkMode        = s.value("graphics/darkMode", d.darkMode).toBool();
   resultWhileSketching = s.value("view/resultWhileSketching", d.resultWhileSketching).toBool();
   laterStepsFaint = s.value("view/laterStepsFaint", d.laterStepsFaint).toBool();
-  navPreset       = std::clamp(s.value("navigation/preset", d.navPreset).toInt(), 0, int(Blender));
+  backgroundBuild = s.value("build/background", d.backgroundBuild).toBool();
+  navPreset      = std::clamp(s.value("navigation/preset", d.navPreset).toInt(), 0, int(Blender));
   invertZoom      = s.value("navigation/invertZoom", d.invertZoom).toBool();
   zoomToCursor    = s.value("navigation/zoomToCursor", d.zoomToCursor).toBool();
   moveIncrement   = std::max(0.0, s.value("navigation/moveIncrement", d.moveIncrement).toDouble());
@@ -87,6 +88,7 @@ void Preferences::save() const {
   s.setValue("graphics/darkMode", darkMode);
   s.setValue("view/resultWhileSketching", resultWhileSketching);
   s.setValue("view/laterStepsFaint", laterStepsFaint);
+  s.setValue("build/background", backgroundBuild);
   s.setValue("navigation/preset", navPreset);
   s.setValue("navigation/moveIncrement", moveIncrement);
   s.setValue("navigation/angleIncrement", angleIncrement);

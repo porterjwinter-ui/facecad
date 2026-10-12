@@ -17,6 +17,7 @@
 // Both ask the same thing of the document -- the design built to its end as
 // it is now -- as a preview, which touches neither the design nor Undo.
 #include "MainWindow.hpp"
+#include "Build.hpp"
 
 #include "CommandPanel.hpp"
 #include "Preferences.hpp"
@@ -149,7 +150,8 @@ void MainWindow::buildViews() {
   myLaterEnd->setFocusPolicy(Qt::NoFocus);
   row->addWidget(myLaterText);
   row->addWidget(myLaterEnd);
-  connect(myLaterEnd, &QPushButton::clicked, this, [this] { laterToEnd(); }, Qt::QueuedConnection);
+  connect(myLaterEnd, &QPushButton::clicked, this, [this] { build::whenIdle(this, [this] { laterToEnd(); }); },
+          Qt::QueuedConnection);
   new SheetFace(myLaterPill, 15);
   myLaterPill->hide();
 
@@ -180,7 +182,11 @@ void MainWindow::buildViews() {
   myViewsTimer = new QTimer(this);
   myViewsTimer->setSingleShot(true);
   myViewsTimer->setInterval(200);
-  connect(myViewsTimer, &QTimer::timeout, this, [this] { refreshViews(); });
+  connect(myViewsTimer, &QTimer::timeout, this, [this] {
+    // (Both are worked out from the design: not while it is being rebuilt.)
+    if (build::busy()) { myViewsTimer->start(); return; }
+    refreshViews();
+  });
   connect(mySketch, &SketchSession::changed, this, [this] { viewsSketchChanged(); });
   // The mode changed: the outlines and the picture are in the old one's colours.
   theme::follow(myResultCard, [this] { myLaterRev = 0; if (myViewsTimer) myViewsTimer->start(); });
@@ -234,6 +240,7 @@ bool MainWindow::builtToEnd(fc::Body& out) {
 
 void MainWindow::refreshViews() {
   if (!myLaterPill) return;
+  if (held("refreshViews", [this] { refreshViews(); })) return;
   myViewsTimer->stop();
   const std::size_t n = myDoc.features().size();
   const bool sketching = mySketch->active(), running = myPanel->running();

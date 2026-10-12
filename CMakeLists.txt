@@ -56,6 +56,12 @@ else()
   target_include_directories(occt INTERFACE ${OpenCASCADE_INCLUDE_DIR})
   target_link_directories(occt INTERFACE ${OpenCASCADE_LIBRARY_DIR})
   target_link_libraries(occt INTERFACE ${OCCT_LIBS})
+  # They are linked by name from that folder, so the programs are told to look
+  # there when they run too: a conda environment need not be activated for
+  # that, and macOS looks nowhere it has not been told of.
+  if(NOT WIN32)
+    list(APPEND CMAKE_BUILD_RPATH "${OpenCASCADE_LIBRARY_DIR}")
+  endif()
   find_package(Eigen3 REQUIRED NO_MODULE)
   find_package(Boost REQUIRED)
   target_link_libraries(fcdeps INTERFACE Eigen3::Eigen)
@@ -69,6 +75,29 @@ else()
   if(WIN32)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    # <windows.h>, which OpenCASCADE's headers bring into nearly every file,
+    # makes macros of near, far, small, min and max -- all names here. One
+    # header read in front of every source file gives them back
+    # (src/WindowsNames.hpp says how). And M_PI and its like are asked for,
+    # which Microsoft's <cmath> keeps back otherwise.
+    add_compile_definitions(NOMINMAX _USE_MATH_DEFINES)
+    if(MSVC)
+      add_compile_options("/FI${CMAKE_SOURCE_DIR}/src/WindowsNames.hpp")
+    else()
+      add_compile_options("SHELL:-include \"${CMAKE_SOURCE_DIR}/src/WindowsNames.hpp\"")
+    endif()
+  endif()
+  # conda-forge's clang on macOS marks as unavailable whatever its own libc++
+  # has and the one that came with the oldest macOS it aims at had not: here,
+  # reading and writing a double with std::from_chars and std::to_chars. A
+  # program built in a conda environment runs with conda's libc++, which has
+  # them, so the mark is lifted -- conda-forge's own advice for this. Only
+  # there: with Apple's compiler the mark tells the truth.
+  if(APPLE AND DEFINED ENV{CONDA_PREFIX})
+    string(FIND "${CMAKE_CXX_COMPILER}" "$ENV{CONDA_PREFIX}/" FACECAD_CONDA_COMPILER)
+    if(FACECAD_CONDA_COMPILER EQUAL 0)
+      add_compile_definitions(_LIBCPP_DISABLE_AVAILABILITY)
+    endif()
   endif()
 endif()
 

@@ -12,6 +12,7 @@
 #include "MeshOps.hpp"
 #include "MeshSteps.hpp"
 
+#include <QDateTime>
 #include <QFileInfo>
 
 #include <algorithm>
@@ -42,29 +43,41 @@ bool meshPick(BuildCtx& c, const QString& id, fc::FeatureId& out) {
 
 std::string idText(fc::FeatureId id) { return std::to_string(id); }
 
-// The face groups picked under `id` that are on that mesh, as the list a step
-// keeps.
-std::string groupList(const Args& a, const QString& id, fc::FeatureId mesh) {
+// The face groups picked under `id`, as the list a step keeps. All of them
+// are on that mesh, or the command is refused: one picked on another mesh was
+// left out without a word, and with no group left "only in these" meant the
+// whole mesh.
+bool groupPicks(BuildCtx& c, const QString& id, fc::FeatureId mesh, std::string& out) {
   std::vector<fc::FeatureId> groups;
-  for (const auto& k : a.picks(id))
-    if (refs::isMeshGroup(k) && k.feature == mesh) groups.push_back(fc::FeatureId(refs::meshGroupOf(k)));
-  return fc::Document::idList(groups);
+  for (const auto& k : c.args.picks(id)) {
+    if (!refs::isMeshGroup(k)) continue;
+    if (k.feature != mesh) { c.why = "Face group of another mesh"; return false; }
+    groups.push_back(fc::FeatureId(refs::meshGroupOf(k)));
+  }
+  out = fc::Document::idList(groups);
+  return true;
 }
 
-// A mesh file as the text the design keeps. The design's own copy comes
-// first -- a step that is being changed, or the same file brought in a second
-// time, is the mesh the design already holds, whatever has become of the file
-// since -- and what is read from the disk is kept for the previews that
-// follow, which would otherwise read the whole file again at every change of
-// an option.
-bool meshTextOf(const fc::Document& doc, const std::string& path, std::string& text, QString& why) {
-  for (const auto& f : doc.features()) {
-    if (f.kind != fc::FeatureKind::Mesh) continue;
-    const auto source = f.props.find("source"), held = f.props.find("mesh");
-    if (source != f.props.end() && held != f.props.end() && source->second == path) { text = held->second; return true; }
+// A mesh file as the text the design keeps. A step that is being changed
+// keeps the mesh it holds for as long as its file is the one it had, whatever
+// has become of that file since. A new step reads the file as it is on the
+// disk NOW: the same path brought in a second time used to be handed the
+// design's earlier copy, so a scan mended elsewhere and saved over itself
+// came in as it was before. What is read is kept, by the file's time and
+// size, for the previews that follow, which would otherwise read the whole
+// file again at every change of an option.
+bool meshTextOf(const BuildCtx& c, const std::string& path, std::string& text, QString& why) {
+  if (const fc::Feature* f = c.editing ? c.doc.feature(c.editing) : nullptr) {
+    const auto source = f->props.find("source"), held = f->props.find("mesh");
+    if (source != f->props.end() && held != f->props.end() && source->second == path) { text = held->second; return true; }
   }
-  static std::map<std::string, std::string> read;
-  if (const auto it = read.find(path); it != read.end()) { text = it->second; return true; }
+  const QFileInfo file(QString::fromStdString(path));
+  const std::string stamp = std::to_string(file.lastModified().toMSecsSinceEpoch()) + "/" + std::to_string(file.size());
+  static std::map<std::string, std::pair<std::string, std::string>> read;      // by path: the stamp, the text
+  if (const auto it = read.find(path); it != read.end() && it->second.first == stamp && file.exists()) {
+    text = it->second.second;
+    return true;
+  }
   fc::mesh::TriMesh m;
   std::string said;
   if (!fc::mesh::readFile(path, m, &said) || m.empty()) {
@@ -74,7 +87,7 @@ bool meshTextOf(const fc::Document& doc, const std::string& path, std::string& t
   text = fc::meshToText(m);
   if (text.empty()) { why = "Mesh is unreadable"; return false; }
   if (read.size() > 4) read.clear();
-  read[path] = text;
+  read[path] = {stamp, text};
   return true;
 }
 
@@ -116,7 +129,7 @@ void registerMeshCommands() {
           const std::string path = c.args.text("file").trimmed().toStdString();
           if (path.empty()) { c.why = "Pick a mesh file"; return false; }
           std::string mesh;
-          if (!meshTextOf(c.doc, path, mesh, c.why)) return false;
+          if (!meshTextOf(c, path, mesh, c.why)) return false;
           static const fc::mesh::Unit kUnit[] = {fc::mesh::Unit::Millimetre, fc::mesh::Unit::Centimetre, fc::mesh::Unit::Metre,
                                                  fc::mesh::Unit::Inch, fc::mesh::Unit::Foot};
           const fc::FeatureId id = c.doc.addMesh(
@@ -227,7 +240,9 @@ void registerMeshCommands() {
         fc::FeatureId mesh = 0;
         if (!meshPick(c, "mesh", mesh)) return false;
         std::map<std::string, std::string> props{{"target", idText(mesh)}};
-        if (const std::string groups = groupList(c.args, "groups", mesh); !groups.empty()) props["groups"] = groups;
+        std::string groups;
+        if (!groupPicks(c, "groups", mesh, groups)) return false;
+        if (!groups.empty()) props["groups"] = groups;
         c.doc.addMesh("smooth", props, {{"passes", c.args.number("passes")}});
         return true;
       },
@@ -274,7 +289,9 @@ void registerMeshCommands() {
         fc::FeatureId mesh = 0;
         if (!meshPick(c, "mesh", mesh)) return false;
         std::map<std::string, std::string> props{{"target", idText(mesh)}};
-        if (const std::string groups = groupList(c.args, "groups", mesh); !groups.empty()) props["groups"] = groups;
+        std::string groups;
+        if (!groupPicks(c, "groups", mesh, groups)) return false;
+        if (!groups.empty()) props["groups"] = groups;
         c.doc.addMesh("reverse", props, {});
         return true;
       },
@@ -333,7 +350,9 @@ void registerMeshCommands() {
         fc::FeatureId mesh = 0;
         for (const auto& k : c.args.picks("groups")) if (refs::isMeshGroup(k) && !mesh) mesh = k.feature;
         if (!mesh || !c.body().meshes().count(mesh)) { c.why = "Pick a face group"; return false; }
-        c.doc.addMesh("erase", {{"target", idText(mesh)}, {"groups", groupList(c.args, "groups", mesh)}},
+        std::string groups;
+        if (!groupPicks(c, "groups", mesh, groups)) return false;
+        c.doc.addMesh("erase", {{"target", idText(mesh)}, {"groups", groups}},
                       {{"fill", c.args.flag("fill") ? 1.0 : 0.0}});
         return true;
       },

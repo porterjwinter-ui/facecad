@@ -1,6 +1,7 @@
 #include "MainWindow.hpp"
 
 #include "Browser.hpp"
+#include "Build.hpp"
 #include "CommandPanel.hpp"
 #include "CommandRegistry.hpp"
 #include "Icons.hpp"
@@ -370,7 +371,8 @@ MainWindow::MainWindow() {
   // click on it lists them. (After the click has been dealt with: the list
   // opens under the pill, and the pill has by then moved its thumb.)
   connect(myTabs, &QTabBar::tabBarClicked, this, [this](int i) {
-    if (i == 3 && mySpaces.size() > 1) QTimer::singleShot(0, this, [this] { chooseSpace(); });
+    if (i == 3 && mySpaces.size() > 1)
+      QTimer::singleShot(0, this, [this] { build::whenIdle(this, [this] { chooseSpace(); }); });
   });
 
   col->addWidget(myViewport, 1);
@@ -646,7 +648,7 @@ MainWindow::MainWindow() {
   // of the button that makes it. The one pointed at lights up what it holds
   // on the sketch; the one chosen is selected (its red x then removes it).
   connect(mySketch, &SketchSession::constraintChoice, this, [this] {
-    QTimer::singleShot(0, this, [this] {
+    QTimer::singleShot(0, this, [this] { build::whenIdle(this, [this] {
       auto* sk = mySketch->sketch();
       if (!sk) return;
       QMenu menu(this);
@@ -677,7 +679,7 @@ MainWindow::MainWindow() {
         status("Constraint selected");
       }
       myViewport->update();
-    });
+    }); });
   });
   connect(mySketch, &SketchSession::message, this, [this](QString m) {
     if (!m.isEmpty()) status(m);
@@ -819,7 +821,7 @@ MainWindow::MainWindow() {
       myFreshSelection = false;
       showDone(what);
       // (After this handler: the move is a change of its own.)
-      QTimer::singleShot(0, this, [this] { keepMirrorLast(); });
+      QTimer::singleShot(0, this, [this] { build::whenIdle(this, [this] { keepMirrorLast(); }); });
     } else {
       status(what);
     }
@@ -886,6 +888,8 @@ MainWindow::MainWindow() {
   myStepTimer = new QTimer(this);
   myStepTimer->setSingleShot(true);
   connect(myStepTimer, &QTimer::timeout, this, [this] {
+    // (The card is read off the step: not while the design is being rebuilt.)
+    if (build::busy()) { myStepTimer->start(60); return; }
     if (QApplication::mouseButtons() == Qt::NoButton) showStepCard(myStepWanted);
   });
   connect(myTimeline, &Timeline::featureHovered, this, [this](fc::FeatureId id, QRect box) {
@@ -938,6 +942,7 @@ MainWindow::MainWindow() {
   myGhostTimer->setSingleShot(true);
   myGhostTimer->setInterval(2000);
   connect(myGhostTimer, &QTimer::timeout, this, [this] {
+    if (build::busy()) { myGhostTimer->start(); return; }
     if (!myPanel->running()) { myViewport->setGhost(TopoDS_Shape()); myViewport->update(); }
   });
   connect(myViewport, &Viewport::handleDragged, this, [this](int, double v, bool done) { onPullDragged(v, done); });
@@ -1009,6 +1014,9 @@ MainWindow::MainWindow() {
   connect(myAutosave, &QTimer::timeout, this, [this] {
     const int every = prefs().autosaveMinutes;
     if (every <= 0) return;
+    // (Not while the design is being rebuilt: it is tried again at the next
+    // turn of this timer, half a minute on.)
+    if (build::busy()) return;
     if (QDateTime::currentMSecsSinceEpoch() - myAutosavedAt < qint64(every) * 60 * 1000) return;
     autosaveNow();
   });
@@ -1018,6 +1026,22 @@ MainWindow::MainWindow() {
 
   refreshAll();
   onSketchActive(false);
+  // From here on a rebuild that is expected to be slow runs on a worker, and
+  // the window is kept alive while it does (Build.hpp). A click or a key it
+  // has to swallow meanwhile is answered in the status line.
+  myBuild = new BuildRunner(myDoc, myViewport, myTimeline, this);
+  myBuild->setEnabled(prefs().backgroundBuild);
+  connect(myBuild, &BuildRunner::held, this, [this] {
+    if (myStatusBuilding) return;
+    myStatusBuilding = true;
+    myStatusBeforeBuild = statusText();
+    status("Building");
+  });
+  connect(myBuild, &BuildRunner::finished, this, [this] {
+    if (!myStatusBuilding) return;
+    myStatusBuilding = false;
+    if (statusText() == "Building") status(myStatusBeforeBuild);
+  });
   // The sketch's state in the status line is written in a colour that says
   // how it stands (onSketchChanged()): said again when the mode changes.
   theme::follow(myChip, [this] { if (mySketch->active()) onSketchChanged(); });
@@ -1579,7 +1603,28 @@ void MainWindow::applyPrefs() {
   if (QAction* a = action("Later steps, faint")) a->setChecked(p.laterStepsFaint);
   if (QAction* a = action("Result while sketching")) a->setChecked(p.resultWhileSketching);
   if (QAction* a = action("Ground Grid")) a->setChecked(p.groundGrid);
+  if (QAction* a = action("Background Build")) a->setChecked(p.backgroundBuild);
+  if (myBuild && myBuild->enabled() != p.backgroundBuild) myBuild->setEnabled(p.backgroundBuild);
   myViewport->update();
+}
+
+void MainWindow::setBackgroundBuild(bool on) {
+  prefs().backgroundBuild = on;
+  prefs().save();
+  applyPrefs();
+  status(on ? "Background build on" : "Background build off");
+}
+
+bool MainWindow::held(const char* what, std::function<void()> again) {
+  if (!build::busy()) return false;
+  const QString key = QString::fromLatin1(what);
+  if (myHeld.contains(key)) return true;      // already waiting, and once is enough
+  myHeld << key;
+  build::whenIdle(this, [this, key, again = std::move(again)] {
+    myHeld.removeAll(key);
+    again();
+  });
+  return true;
 }
 
 void MainWindow::showPreferences() {
@@ -1702,6 +1747,7 @@ QString MainWindow::autosavePath() const {
 
 bool MainWindow::autosaveNow() {
   // Never mid-command: the document holds a preview, not the design.
+  if (build::busy()) return false;         // the design is being rebuilt: not now
   if (myDoc.previewing() || myPanel->running()) return false;
   myAutosavedAt = QDateTime::currentMSecsSinceEpoch();
   if (myDoc.revision() == myAutosavedRev || myDoc.features().empty()) return false;
@@ -2018,6 +2064,12 @@ void MainWindow::buildModelBar() {
     a->setChecked(darkMode());
     menu->addAction(a);
     myDarkAct = a;
+    // A slow rebuild on a worker thread, the window alive meanwhile (Build.hpp).
+    a = makeAction("Background Build", "", [this] { setBackgroundBuild(!prefs().backgroundBuild); },
+                   "Window stays live");
+    a->setCheckable(true);
+    a->setChecked(prefs().backgroundBuild);
+    menu->addAction(a);
     menu->addSeparator();
     auto* views = menu->addMenu("Named Views");
     connect(views, &QMenu::aboutToShow, this, [this, views] {
@@ -3032,6 +3084,9 @@ void MainWindow::pinMenu(std::size_t index, QAction* a, const QPoint& at) {
 // is narrow enough for them to meet it.
 void MainWindow::placeFloating() {
   if (!myDock || !myBrowser || !myPanel) return;
+  // (Some of what is placed is placed by the model: once the rebuild in the
+  // background is over.)
+  if (held("placeFloating", [this] { placeFloating(); })) return;
   const int m = 12;
   const QSize v = myViewport->size();
   if (v.width() < 50 || v.height() < 50) return;
@@ -3131,6 +3186,7 @@ QString degreesOff(double off) {
 
 void MainWindow::updateAssist() {
   if (!mySelPill || !myTimeline) return;
+  if (held("updateAssist", [this] { updateAssist(); })) return;
   const bool sketching = mySketch->active(), running = myPanel->running();
   const bool busy = running || myMeasuring || myViewport->pickingPlane() || (myAppearance && myAppearance->isOpen());
 
@@ -3280,6 +3336,7 @@ void MainWindow::updateAssist() {
 
 void MainWindow::placeAssist() {
   if (!mySelPill) return;
+  if (build::busy()) return;       // placed again at the first paint after the rebuild
   const QSize v = myViewport->size();
   if (v.width() < 50 || v.height() < 50) return;
   const int bottom = myDock ? myDock->geometry().top() - 12 : v.height() - 12;
@@ -3404,6 +3461,9 @@ void MainWindow::status(const QString& text) {
 }
 
 void MainWindow::refreshAll() {
+  // Everything here is read off the design: not while it is being rebuilt in
+  // the background, but as soon as that is over.
+  if (held("refreshAll", [this] { refreshAll(); })) return;
   // However the feature went -- undone, deleted -- the sketch it was made
   // from is back on the canvas.
   showFreedSketches();
@@ -3963,6 +4023,14 @@ bool MainWindow::saveFile(const QString& path) {
 // ------------------------------------------------------------------- events
 
 bool MainWindow::eventFilter(QObject* o, QEvent* e) {
+  // While the design is being rebuilt in the background nothing below is
+  // done: what gets this far then is a repaint, a resize or the camera being
+  // moved, and all of what follows reads the design or acts on it. The cards
+  // are put where they belong once it is over.
+  if (build::busy()) {
+    if (o == myViewport && e->type() == QEvent::Resize) placeFloating();   // (held, and done then)
+    return QMainWindow::eventFilter(o, e);
+  }
   if (e->type() == QEvent::Wheel) {
     // Over a toolbar: the wheel scrolls it sideways.
     auto* vp = qobject_cast<QWidget*>(o);
@@ -4090,6 +4158,8 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {
+  // (Never in the middle of a rebuild: asked again when it is over.)
+  if (build::busy()) { e->ignore(); return; }
   if (!confirmDiscard("Close")) { e->ignore(); return; }
   if (myPanel->running()) myPanel->cancel();
   // A clean exit leaves no autosave of its own behind: one that is there next

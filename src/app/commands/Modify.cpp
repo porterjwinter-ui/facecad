@@ -22,7 +22,7 @@
 #include "Document.hpp"
 
 #include <gp_Dir.hxx>
-#include <TopTools_ListIteratorOfListOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>   // the list and its iterator (OCCT 8 dropped the iterator's own header)
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopExp.hxx>
 #include <gp_Pln.hxx>

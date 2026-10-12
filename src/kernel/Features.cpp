@@ -62,7 +62,7 @@
 #include <Geom_Plane.hxx>
 #include <BRepFeat_MakeLinearForm.hxx>
 #include <functional>
-#include <TopTools_ListIteratorOfListOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>   // the list and its iterator (OCCT 8 dropped the iterator's own header)
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepFeat_SplitShape.hxx>

@@ -1,5 +1,6 @@
 #include "ValueEditor.hpp"
 #include "ValueField.hpp"
+#include "Document.hpp"
 
 #include <QTimer>
 #include <QWidget>
@@ -108,6 +109,9 @@ void ValueEditor::onEdited(int i, const QString&) {
 }
 
 void ValueEditor::flushPreview() {
+  // (What is typed is tried on the sketch, which is the worker's while the
+  // design is being rebuilt in the background: when that is over.)
+  if (fc::Document::building()) { myDebounce->start(); return; }
   myDebounce->stop();
   const int i = myPending;
   myPending = -1;

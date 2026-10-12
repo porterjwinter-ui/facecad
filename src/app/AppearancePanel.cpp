@@ -1,4 +1,5 @@
 #include "AppearancePanel.hpp"
+#include "Build.hpp"
 
 #include "Preferences.hpp"
 #include "Refs.hpp"
@@ -326,7 +327,7 @@ void AppearancePanel::onPick(bool hit, const fc::ElementKey& k) {
   if (std::find(myPending.begin(), myPending.end(), k) == myPending.end()) myPending.push_back(k);
   if (myFlushQueued) return;
   myFlushQueued = true;
-  QTimer::singleShot(0, this, [this] {
+  QTimer::singleShot(0, this, [this] { build::whenIdle(this, [this] {
     myFlushQueued = false;
     const std::vector<fc::ElementKey> what = std::move(myPending);
     myPending.clear();
@@ -336,5 +337,5 @@ void AppearancePanel::onPick(bool hit, const fc::ElementKey& k) {
     // thing clicked, and must not go back over this one. (Only what was
     // painted by way of the selection is kept for trying looks on.)
     myLast.clear();
-  });
+  }); });
 }

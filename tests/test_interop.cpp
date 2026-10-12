@@ -7,6 +7,7 @@
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,14 @@ int main(int argc, char** argv) {
   const char* names[] = {"CrankArm.brep","Axis_of_bearing.brep","Bottom.brep",
                          "MODERN_Cooker_1.brep","Ball.brep"};
 
+  // The shapes are OpenCASCADE's samples, an optional part of its package.
+  // Where a platform's package leaves them out there is nothing to import:
+  // that is said, and only the round trip further down is checked.
+  const bool samples = std::filesystem::exists(dir + "/" + names[0]);
+  if (!samples) std::printf("    no OpenCASCADE sample shapes in %s: importing them is not checked here\n", dir.c_str());
+
   for (const char* n : names) {
+    if (!samples) break;
     std::vector<Body> bodies;
     ImportReport r = importFile(dir + "/" + n, 100, bodies);
     if (!r.ok) { std::printf("    %-26s import failed: %s\n", n, r.error.c_str()); continue; }
@@ -47,14 +55,17 @@ int main(int argc, char** argv) {
                 n, r.solids, r.healed, r.unified, ok ? "yes" : "no");
   }
 
-  check(imported >= 4, "at least 4 of 5 legacy shapes import");
-  check(totalSolids > 0, "solids were produced");
-  check(pushable >= 2, "healed legacy geometry is push-pullable");
+  if (samples) {
+    check(imported >= 4, "at least 4 of 5 legacy shapes import");
+    check(totalSolids > 0, "solids were produced");
+    check(pushable >= 2, "healed legacy geometry is push-pullable");
+  }
 
   // Round trip through STEP.
   {
     Body b = makeBox(1, 40, 30, 20);
-    const std::string tmp = "/tmp/facecad_roundtrip.step";
+    // (The machine's temporary folder: /tmp on Linux; Windows has no /tmp.)
+    const std::string tmp = (std::filesystem::temp_directory_path() / "facecad_roundtrip.step").string();
     check(exportSTEP(tmp, b), "STEP export");
     std::vector<Body> back;
     ImportReport r = importFile(tmp, 2, back);
