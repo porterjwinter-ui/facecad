@@ -1,0 +1,17 @@
+<RCC>
+  <qresource prefix="/">
+    <file>fonts/IBMPlexSans-Regular.otf</file>
+    <file>fonts/IBMPlexSans-Medium.otf</file>
+    <file>fonts/IBMPlexSans-SemiBold.otf</file>
+    <file>fonts/IBMPlexMono-Regular.otf</file>
+    <file>fonts/IBMPlexMono-Medium.otf</file>
+    <file>qml/Card.qml</file>
+    <file>qml/Shadow.qml</file>
+    <file>qml/Face.qml</file>
+    <file>qml/ActionPill.qml</file>
+    <file>qml/DockBar.qml</file>
+    <file>qml/TimelineBar.qml</file>
+    <file>qml/ContentsTree.qml</file>
+    <file>qml/CommandCard.qml</file>
+  </qresource>
+</RCC>

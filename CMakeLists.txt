@@ -1,0 +1,107 @@
+cmake_minimum_required(VERSION 3.24)
+project(facecad LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Static kernel libs get linked into the Python extension module, which is
+# shared, so everything must be position-independent.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+# Where OpenCASCADE, Qt 6, Eigen and Boost come from.
+#
+# Anywhere: from whatever CMake can find -- a package manager's packages, a
+# conda environment, -DCMAKE_PREFIX_PATH=... (README.md has the commands for
+# Linux, macOS and Windows).
+#
+# On the machine this was written on they were unpacked from distro RPMs into
+# a user prefix without root (dnf download + rpm2cpio); runtime .so files
+# still come from /usr/lib64. When that prefix is there it is used, as it
+# always was.
+set(LOCAL_PREFIX "$ENV{HOME}/.local/occt/usr" CACHE PATH "unprivileged dev prefix")
+set(OCCT_SO_DIR  "$ENV{HOME}/.local/lib/occt-so" CACHE PATH "unversioned OCCT .so symlinks")
+option(FACECAD_USE_LOCAL_PREFIX "Take OpenCASCADE, Qt and Eigen from LOCAL_PREFIX when it is there" ON)
+set(FACECAD_LOCAL OFF)
+if(FACECAD_USE_LOCAL_PREFIX AND EXISTS "${LOCAL_PREFIX}/include/opencascade/BRepOffset_MakeOffset.hxx")
+  set(FACECAD_LOCAL ON)
+endif()
+
+set(OCCT_LIBS
+  TKernel TKMath TKBRep TKGeomBase TKGeomAlgo TKG2d TKG3d
+  TKTopAlgo TKPrim TKBO TKBool TKFillet TKOffset TKFeat TKShHealing
+  TKMesh TKService TKV3d TKOpenGl
+  TKDESTEP TKDEIGES TKDESTL TKXSBase
+  TKHLR)
+
+add_library(occt INTERFACE)
+# Eigen and Boost, header-only both: the sketch solver's, and the app's.
+add_library(fcdeps INTERFACE)
+if(FACECAD_LOCAL)
+  set(OCCT_INCLUDE_DIR "${LOCAL_PREFIX}/include/opencascade")
+  target_include_directories(occt INTERFACE "${OCCT_INCLUDE_DIR}")
+  target_link_directories(occt INTERFACE "${OCCT_SO_DIR}")
+  target_link_libraries(occt INTERFACE ${OCCT_LIBS})
+  target_link_options(occt INTERFACE "-Wl,-rpath,/usr/lib64")
+  target_include_directories(fcdeps INTERFACE "${LOCAL_PREFIX}/include/eigen3" "${LOCAL_PREFIX}/include")
+else()
+  # 7.8 renamed the data-exchange toolkits (TKSTEP -> TKDESTEP ...); the
+  # names above are the new ones.
+  find_package(OpenCASCADE CONFIG REQUIRED)
+  if(OpenCASCADE_VERSION VERSION_LESS 7.8)
+    message(FATAL_ERROR "OpenCASCADE ${OpenCASCADE_VERSION} found; 7.8 or newer is needed")
+  endif()
+  target_include_directories(occt INTERFACE ${OpenCASCADE_INCLUDE_DIR})
+  target_link_directories(occt INTERFACE ${OpenCASCADE_LIBRARY_DIR})
+  target_link_libraries(occt INTERFACE ${OCCT_LIBS})
+  find_package(Eigen3 REQUIRED NO_MODULE)
+  find_package(Boost REQUIRED)
+  target_link_libraries(fcdeps INTERFACE Eigen3::Eigen)
+  if(TARGET Boost::headers)
+    target_link_libraries(fcdeps INTERFACE Boost::headers)
+  else()
+    target_link_libraries(fcdeps INTERFACE Boost::boost)
+  endif()
+  # A program and the libraries it loads, side by side: Windows looks for a
+  # DLL beside the program and nowhere a build tree would put it.
+  if(WIN32)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  endif()
+endif()
+
+add_subdirectory(third_party/planegcs)
+add_subdirectory(src/sketch)
+add_subdirectory(src/kernel)
+
+option(FACECAD_BUILD_APP "Build the Qt6 application" ON)
+if(FACECAD_BUILD_APP)
+  if(FACECAD_LOCAL)
+    list(PREPEND CMAKE_PREFIX_PATH "${LOCAL_PREFIX}/lib64/cmake")
+  endif()
+  find_package(Qt6 6.5 COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets QUIET)
+  # The chrome is drawn with Qt Quick (src/app/qml): the same Qt, unpacked
+  # into LOCAL_PREFIX beside the rest.
+  find_package(Qt6 6.5 COMPONENTS Qml Quick QuickWidgets QUIET)
+  # Qt6 runtime was extracted into LOCAL_PREFIX alongside the headers so the
+  # ABI matches exactly; make the binary find it at runtime.
+  if(FACECAD_LOCAL)
+    set(CMAKE_BUILD_RPATH  "${LOCAL_PREFIX}/lib64;/usr/lib64")
+    set(CMAKE_INSTALL_RPATH "${LOCAL_PREFIX}/lib64;/usr/lib64")
+  endif()
+  if(Qt6_FOUND)
+    add_subdirectory(src/app)
+  else()
+    message(WARNING "Qt6 not found - building kernel only")
+  endif()
+endif()
+
+option(FACECAD_BUILD_PYTHON "Build the Python module" ON)
+if(FACECAD_BUILD_PYTHON)
+  add_subdirectory(src/python)
+endif()
+
+enable_testing()
+add_subdirectory(tests)

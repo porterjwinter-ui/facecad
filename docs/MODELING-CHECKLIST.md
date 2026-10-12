@@ -1,0 +1,396 @@
+# Modelling feature checklist
+
+Built from `docs/fusion-spec/COMMANDS.md` (Fusion's command reference, researched from
+Autodesk's documentation) filtered to modelling, plus settings and preferences. Sheet metal,
+plastic, assemblies/joints, mesh editing, CAM, electronics and cloud features are out of scope
+for now (`[-]`).
+
+`[x]` built and covered by the end-to-end test  ·  `[~]` built, partly  ·  `[ ]` to do  ·  `[-]` out of scope
+
+## 1. Sketch - create
+- [x] Line (chains, closes on start, Enter/double-click ends)
+- [x] Line (H/V inference, Ctrl suppresses); tangent arc from a line's end
+- [x] Midpoint Line
+- [x] 2-Point Rectangle (offers width/height)
+- [x] 3-Point Rectangle
+- [x] Center Rectangle
+- [x] Center Diameter Circle (offers diameter)
+- [x] 2-Point Circle
+- [x] 3-Point Circle
+- [x] 2-Tangent Circle
+- [x] 3-Tangent Circle
+- [x] 3-Point Arc
+- [x] Center Point Arc
+- [x] Tangent Arc (tangent to the curve at its start point)
+- [x] Inscribed Polygon
+- [x] Circumscribed Polygon
+- [x] Edge Polygon
+- [x] Center to Center Slot
+- [x] Overall Slot
+- [x] Center Point Slot
+- [x] 3 Point Arc Slot
+- [x] Center Point Arc Slot
+- [x] Ellipse
+- [-] Elliptical arc (not a Fusion sketch tool)
+- [x] Control Point Spline
+- [x] Fit Point Spline (interpolating through its fit points, chord-length cubic)
+- [x] Spline: insert control point (keeps end joins), degree 3 / 5, close into a smooth loop / open (saved; a closed spline is a profile)
+- [x] Fit point spline keeps its fit points (draggable, constrainable); tangent handle per fit point, dragged on the canvas; free tangents
+- [x] Conic Curve (rho set before drawing; 0.5 exact parabola, others fitted)
+- [x] Point
+- [x] Text (font, height, angle, bold/italic, alignment; editable; profiles extrudable)
+- [x] Text in a box: two clicks or a drag make a box of guide lines and the text stands in it - in the middle, or at the side or corner chosen (left/centre/right across, bottom/middle/top up). The box is ordinary sketch geometry: dimension it, constrain it, drop its corners on other points (they are tied there), and the text goes with it. Dragging the text moves the box; deleting the text takes the box; a line of the box deleted leaves the text where it stood. A double click (or Enter after the first corner) still places text at a point with no box
+- [x] Letters are picked one by one: a click on a letter extrudes, pulls or embosses that letter; a double click (or the hold list) takes the whole text, which stays the whole text when the word is changed later. Designs from before, where one letter stood for its text, still build the whole text and reopen as that
+- [x] Text on Path (click a curve with the Text tool; anchor slides along it; Flip)
+- [x] Explode Text
+- [x] Mirror (sketch)
+- [x] Rectangular Pattern (sketch)
+- [x] Circular Pattern (sketch)
+- [x] Project (model edges into the sketch, each once, linked)
+- [x] Project brings the body in as it is SEEN from the sketch's plane: a circle seen edge-on is a straight line, seen at a slant an ellipse, seen square-on a circle; and a round face brings its outline (the two sides of a cylinder or cone, a sphere's circle, a ring's rounds), so a cylinder from beside it is a rectangle. What lies behind something else exactly is given once; a round face's seam is not an edge. Lines, circles and arcs are linked and follow the model - outlines too, by the face they are the outline of. (A torus seen at a slant and free-form faces have no outline here; ellipses and curves through points are put where they are and stay.) The other two choices in the window: only what lies in the plane, and where the plane cuts the body
+- [x] Include 3D Geometry
+- [x] Intersect (body with sketch plane)
+- [-] Intersection Curve / Project to Surface (need 3D sketch curves; Intersect covers the planar case)
+- [x] Sketch Dimension (line, circle, arc, two points, point-line, two lines: angle or distance)
+- [x] Dimension placement (drag text), driven/reference dimensions when over-constrained
+- [x] Dimensions referencing dimensions and parameters (click to insert name)
+- [x] Construction linetype (X)
+- [x] Centerline linetype
+- [x] Blend Curve
+- [-] Fit Curves to Mesh Section, Isoparametric Curve, 3D Sketch
+
+## 2. Sketch - modify, constraints, palette
+- [x] Trim
+- [x] Extend
+- [x] Break
+- [x] Offset (joined chains of lines/arcs/splines, circles; click sets side and distance)
+- [x] Offset is held to what it was offset from: one offset dimension (shown across the first pair) keeps every copy parallel to, or concentric with, its original and that far from it. Change the number and the whole offset moves; move or resize the original and the copy follows; it stays on the side it was put. Delete the dimension and the copies are let go, joined end to end. Deleting one original lets go of that one copy only. (Splines in an offset are not held)
+- [x] Fillet (sketch)
+- [x] A sketch fillet carries its radius as a dimension; corners rounded in the same go are held equal to the first, so one number changes them all
+- [x] Chamfer (sketch): equal distance, two distances, distance and angle
+- [x] Move/Copy (sketch): translate, rotate, copy, with an on-canvas triad (arrows, centre, ring) or by values
+- [x] Sketch Scale
+- [x] Coincident (applied by snapping too)
+- [x] Horizontal/Vertical
+- [x] Parallel, Perpendicular, Tangent, Equal, Midpoint, Concentric, Collinear, Symmetry, Fix/UnFix
+- [x] Curvature (G2) and Smooth: a fit point spline runs on from the end of a line, arc or spline with the same direction and curvature; Tangent does the same for direction only. The spline follows the other curve (it is set from it after each solve)
+- [x] Constraint badges: shown, picked, deleted
+- [x] Under-defined (blue) / fully constrained (white) per curve; DOF readout
+- [x] A guide (construction) line shows it too: fully constrained it is drawn in ink - black on a light canvas, white on a dark one - still dashed; while it can move it keeps the guide colour
+- [x] The sketch origin is a point to pick: it lights under the cursor, and a click on it with a constraint tool, the Dimension tool or Select takes it - Coincident to the origin, a dimension from the origin - with nothing drawn there first. It is fixed: never moved by the solver, a drag, Move or a pattern, not deleted, not swept up by a box or Select All, and left out of DXF
+- [x] Point and curve drag, flip-free; whole-selection drag; circle rim drag
+- [x] Window / crossing box selection; Shift/Ctrl
+- [x] Suppress inference with Ctrl
+- [x] Sketch Palette: show/hide constraints, dimensions, points, profiles, construction
+- [x] Sketch Palette: grid, snap to grid (Preferences), slice, look at, show construction
+- [x] Redefine Sketch Plane
+- [x] AutoConstrain
+- [x] Edit Sketch (double-click), rolls the model back to it
+- [x] Sketch: select all, invert selection
+- [x] Export sketch to DXF
+
+## 3. Solid - create
+- [x] Create Base Feature (folds the history into one base feature; undoable)
+- [x] Extrude: profiles or faces, one side / symmetric / two sides / through all, Join/Cut/Intersect/New Body, arrow handle
+- [x] Extrude: To Object (follows the face), taper angle, thin extrude (inside/outside/center), start offset
+- [x] Revolve: profile, axis choice, angle arc handle
+- [x] Revolve: axis picked from a sketch line, model edge or origin/construction axis; symmetric/two-sides
+- [x] Sweep: profile + path (sketch curves or a whole sketch), any operation
+- [x] Sweep: the path picked from a body - edges that join end to end (round corners too), or one face: round its outer boundary, with the face as the guide surface. Kept by name, so the sweep follows the body when the body changes, and says so when an edge of its path is gone
+- [x] Sweep: guide rail (profile scaling none / scale to the rail), guide surface (profile keeps facing its normal), twist angle, taper (end scale), extent
+- [x] Loft: ordered profile/face sections, smooth/ruled, closed, any operation, centerline (a rail with it orients the sections)
+- [x] Loft end conditions: free, direction (angle, weight), tangent to the faces around a face section, to a point (sharp or domed)
+- [x] Loft: rails that shape the sides (one chain or several separate curves)
+- [x] Rib
+- [x] Web
+- [x] Emboss (emboss/deboss onto a flat or curved face, incl. text; rotated and shifted on the face)
+- [x] Hole: simple / counterbore / countersink on a face
+- [x] Hole: placed on sketch points, multiple, ISO tapped/clearance sizes, counterbore/countersink to standard, drill point angle, flip
+- [x] Thread (cosmetic and modelled, ISO metric table or custom pitch, left/right hand)
+- [x] Box (with height arrow)
+- [x] Cylinder, Sphere, Torus, Cone, Wedge, Coil, Pipe
+- [x] Primitives placed on a picked plane or face (box, cylinder, sphere, torus, cone)
+- [x] Rectangular Pattern (two directions, symmetric), Circular Pattern (any axis)
+- [x] Patterns of features, bodies or faces (as they are: what they add or cut, repeated), direction from an edge/line/axis, axis from an edge/hole/axis
+- [x] Pattern on Path (spacing or fill, identical or path-aligned)
+- [x] Mirror (body about plane)
+- [x] Mirror bodies or features about a picked face or plane
+- [x] Thicken
+- [x] Boundary Fill
+- [-] Create Mesh, Geometric Pattern (mesh workspace and component patterns are out of scope; Create Form is the FORM workspace, section 12)
+
+## 4. Solid - modify
+- [x] Rule Fillet (all edges of chosen faces, or edges between two face sets)
+- [x] Offset Face (by name, as Fusion lists it), Compute All
+- [x] Press Pull: face -> offset face with arrow
+- [x] Press Pull: face -> offset, edge -> fillet, profile -> extrude
+- [x] Fillet: constant radius, edges or faces, tangent chain, arrow, edit later
+- [x] Fillet: constant, chord length, variable radius, full round (pick the middle faces), rule fillet (setback corners: see 13)
+- [x] Chamfer: equal distance (arrow)
+- [x] Chamfer: equal, two distance, distance and angle, flip side
+- [x] Shell: faces to remove, thickness, inside/outside (arrow)
+- [x] Round, Rule Round, Bevel, Hollow and Push/Pull on an edge start at a size that suits what was picked (a tenth of the room at the edges, a twentieth of the body's least width, as a round number in the design's unit) and not at a fixed 3 or 2 mm; a size that still does not build is tried smaller; what was typed or dragged is never worked out again; the next one starts where the last was made when that still suits
+- [x] A command's arrow stays when its value cannot be built: it is drawn as a warning, kept on the canvas when the value would put it off it, and dragged back to a value that works. A face picked for Round or Bevel has an arrow too. The message says what to do ("that radius does not fit these edges - try a smaller one")
+- [x] Draft
+- [x] Draft: fixed plane picked (sets pull), flip, base by default; parting line (both sides lean away from the plane)
+- [x] Scale (uniform / non-uniform), about a picked point
+- [x] Combine: join / cut / intersect between picked bodies, keep tools
+- [x] Replace Face
+- [x] Split Face (by a face or a plane)
+- [x] Split Body (by plane)
+- [x] Split Body by a face or a picked plane
+- [x] Silhouette Split: curved faces split where they turn edge-on to a direction (traced on each surface, seams and periods handled)
+- [x] Silhouette Split into bodies: each closed outline filled across the inside (closed across flat ends lying along the direction), the solid cut there
+- [x] Move/Copy (translate)
+- [x] Move/Copy: chosen bodies, translate + rotate about a pivot, point to point, copy as a new body, three arrows and a rotation ring
+- [x] Align (face to face, edge to edge, point to point; flip; copy)
+- [x] Delete feature (timeline)
+- [x] Delete faces (remove and heal)
+- [x] Remove (body)
+- [x] Appearance (body/face colour)
+- [x] Appearance card [A], on the bar: choose Bodies or Faces, click a look, click what is to wear it (as many as wanted, one click each, each one step for Undo). Ten plain colours and the same ten tints as glass (see-through and glossy); None takes a look off; Other colour for a plain colour of one's own. What is selected beforehand is painted as soon as a look is clicked, and the next look clicked changes those same things. A face's own look wins over its body's. Kept in the design and saved with it; hidden with the rest while a command previews
+- [x] Physical Material (density -> mass properties)
+- [x] Change Parameters (user parameters, sketch dimensions, expressions)
+- [x] Compute All
+
+## 5. Construct
+- [x] Plane Tangent to Face at Point
+- [x] Offset Plane (face or origin plane, arrow)
+- [x] Plane at Angle (about a picked edge/axis, from a picked plane)
+- [x] Midplane (between two picked faces/planes)
+- [x] Tangent Plane, Plane Through Two Edges, Plane Through Three Points, Plane Along Path (perpendicular plane = along path)
+- [x] Axis Through Two Points (picked), or a position along a direction
+- [x] Axis Through Cylinder/Cone/Torus (or circle), Through Edge, Through Two Planes, Two Points, Perpendicular to Face at Point
+- [x] Point at a picked vertex / sketch point / centre, or a position
+- [x] Point at Vertex, Through Two Edges, Through Three Planes, Center of Circle/Sphere, Edge and Plane, Along Path
+- [x] Datums picked from the canvas for every command that takes a plane
+
+## 6. Inspect
+- [x] Accessibility Analysis
+- [x] Measure: a live panel, updates as you pick
+- [x] Measure panel: distances, angles, areas, lengths between picks, with an on-canvas line and readout
+- [x] Section Analysis (origin plane or picked face)
+- [x] Section Analysis: plane, offset slider across the model, flip
+- [x] Center of Mass, Interference, Model statistics, Bounding box
+- [x] Zebra, Curvature Map, Curvature Comb, Draft Analysis, Minimum Radius, Isocurve
+- [x] Body colour cycling
+
+## 7. Surface
+- [x] Surface bodies in the model (faces and open shells), shown, pickable, listed as bodies
+- [x] Surface Extrude, Revolve, Sweep, Loft
+- [x] Patch (flat or filling), Offset, Ruled (normal/tangent, angle)
+- [x] Trim, Untrim, Extend, Stitch (closed -> solid), Unstitch, Reverse Normal
+- [x] Delete Face (surface, gap left open), Merge
+- [x] Thicken surface, Boundary Fill, Replace Face with surface
+
+## 8. Bodies, browser, selection
+- [x] Multiple bodies (New Body)
+- [x] Browser panel: Origin, Bodies, Sketches, Construction; visibility eyes; rename; select
+- [x] Body selection (browser, body priority, commands that take bodies), per-body visibility, isolate
+- [x] Face / edge / vertex selection, hover = pick
+- [x] Selection filters and priority (faces, edges, vertices, bodies, profiles)
+- [x] Select Other (everything under the cursor, nearest first)
+- [x] Pick what is behind: press and hold on the model and a list comes up of everything under the cursor that the filter or the running command can take - what is in front, then what is hidden behind it. Pointing at a row lights that face or edge up through the part; a click on the row takes it (as the command's pick while a command is running). Also on the right-click menu, during commands too, and said on the canvas hint line
+- [x] What is in front is what a click takes: an edge or corner hidden behind the face under the cursor is no longer picked by a click near where it would be. While a command is collecting picks (Round, Bevel) hidden edges are offered from closer in, light up through the part before they are taken, and stay lit through it once picked
+- [x] Undoing or deleting a feature brings the sketch it was made from back onto the canvas
+- [x] Select All, Invert Selection, Select by Size, by Boundary, Tangent / Adjacent Faces, by Name
+
+## 9. Timeline and history
+- [x] Roll back / forward, step buttons, insert at marker
+- [x] Edit feature, suppress, delete, rename, reorder
+- [x] Undo / redo including sketch contents
+- [x] Timeline grouping (collapse/expand, rename, ungroup; saved)
+- [x] Error/warning feedback per feature with fix hints
+
+## 10. Settings and preferences
+- [x] Preferences dialog (General, Design, Sketch, Graphics, Navigation), live apply, Cancel restores
+- [x] Light / dark mode changes while the app runs: Settings > Dark Mode, or the Dark mode box in Preferences (at once; Cancel puts it back). Everything follows - bars, cards, menus, dialogs, icons, the canvas, its grid and cube, the model's own colour, previews, an open sketch - with what is selected, painted, running or open left as it was. FACECAD_DARK=1 still starts a session dark without changing the saved preference
+- [x] Units: mm / cm / m / in / ft (document setting); fields, dimensions, measure follow; expressions are unit-aware
+- [x] Default modelling orientation (Z up / Y up)
+- [x] Navigation: zoom direction, presets (Fusion / SolidWorks / Blender), zoom to cursor
+- [x] Grid settings: spacing, adaptive (in design units), snap to grid
+- [x] Display: six visual styles, perspective/orthographic, ground grid, background, view cube
+- [x] View cube, home / fit / look at
+- [x] Named views (create, activate, update, delete), saved in the design
+- [x] Set current view as home / reset home
+- [x] Document settings (units on the Design tab)
+- [x] Autosave / recovery
+- [x] Keyboard shortcut list, editable, saved
+
+## 11. Files
+- [x] New, Open, Save (.fcad)
+- [x] Save As, recent files
+- [x] Export STEP, STL
+- [x] Export IGES, OBJ, 3MF, BREP; DXF of a sketch
+- [x] Insert STEP / IGES / BREP / STL into the model (Import feature, geometry kept in the design)
+- [x] Insert SVG / DXF into a sketch (curves, arcs, splines, text, units; ends joined)
+- [x] Insert canvas (reference image on a plane, opacity, editable)
+
+## 12. Form (T-spline / subdivision modelling)
+- [x] Form bodies: a control cage, Catmull-Clark smoothed, B-spline patches sewn into a real solid (or surface)
+- [x] Form primitives: box, plane, cylinder, sphere, torus, quadball (fitted to their radius)
+- [x] Edit Form: move / rotate / scale cage vertices, edges, faces (arrows, picked on the canvas or the smooth surface)
+- [x] Extrude faces, insert edge loop, subdivide, bridge, fill hole, delete, weld
+- [x] Crease / uncrease, mirror (symmetry), flatten, thicken (surface), convert (base feature), smoothness
+
+## 13. Second pass over the spec (gaps)
+- [x] Fillet / Chamfer: several selection sets (up to three), each with its own size, in one feature
+- [x] Pattern: suppress individual copies (rectangular, circular, on path)
+- [x] Shell: rounded or sharp offset, both sides (inside and outside thickness)
+- [x] Draft: two sides with their own angles (parting line)
+- [x] Extrude: symmetric measured as the whole length or each side
+- [x] Sweep: extent (stop part way along the path)
+- [x] Hole: counterdrill (on a face or at sketch points, ISO sizes)
+- [x] Coil: circular, square and triangular (external / internal) sections, on / inside / outside the radius, helix or flat spiral, taper
+- [x] 3D window / crossing selection in the canvas (faces, edges, vertices or bodies by filter; feeds a running command)
+- [x] Select by Boundary (seed and boundary), Adjacent Faces, Tangent Faces, Select by Name (wildcards), Selection Sets (saved)
+- [x] Parameters: export / import CSV, search, comments, favourites (filter), used by (dependencies), model parameters (every feature length and angle) editable by expression
+- [x] Expression functions: trig and inverse, hyperbolic, sqrt, exp, ln, log, pow, sign, floor/ceil/round (in design units), min/max, abs, atan2, pi; units mm cm m in ft um deg rad
+- [x] Project with projection link: projected curves (purple, fixed for the solver) follow the model on every recompute; Break Link
+- [x] Simplify: remove features (rounds / holes up to a size), replace with primitives (box or cylinder)
+- [x] Arrange: bodies laid on the ground plane in rows within an envelope width, with spacing
+- [x] Insert a design (.fcad) into the current one (Insert Design, or Insert Model)
+- [x] Sketch curvature comb display (Toggle Curvature Display on selected curves)
+- [x] Form: bevel edge, insert point, straighten, freeze / unfreeze, unweld edges, display mode (box / control frame / smooth), circular symmetry, interpolate, slide edge
+- [-] Form: T-point refinement (Insert Edge exact, Make Uniform, Repair Body), Match, Edit by Curve, Cylindrify, Erase and Fill (the cage is Catmull-Clark, not a T-spline)
+- [x] User Coordinate System: origin, three axes and three planes (keeping its X) from a point and directions
+- [x] Environment map (reflection) analysis
+- [x] New design from file, set current view as front / reset front, arrow and rotation drag increments (Preferences), finish sketch with AutoConstrain
+- [x] Move/Copy faces: a feature (hole, boss, pocket) moved or copied by its faces; the body closes up behind it
+- [-] Fillet setback corners, fillet G2 continuity, chamfer corner types (OCCT builds rolling-ball corners only)
+- [-] Text parameters, configurations, versions, cloud, components and joints, decals, fasteners, mesh, 3D PCB, export F3D/SAT/SMT/FBX/USD
+
+## 14. Behaviour on ordinary parts (found by probing, not by the spec)
+- [x] Press Pull / Offset Face on a face that rounds run off: the rounds go with it (taken out, the face moved, made again under the same names)
+- [x] Press Pull on a round resizes it (its middle moves the distance asked); refused with a reason when it would vanish
+- [x] Press Pull beside chamfers and drafted walls, including the corner where four faces meet (the chamfer carries on along its plane)
+- [x] Press Pull never reports success for a move that changed nothing; a reason is given when it is refused
+- [x] Draft on faces that rounds run off; a draft keeps the name of every face
+- [x] Two edges between the same two faces (either side of a notch) are separate picks; an edge split after it was used asks which piece is meant
+- [x] Seams of cylinders, cones, spheres and rings are not drawn, not pickable and not offered as edges; nor is the point a circle starts at
+- [x] Sketch regions: every closed region is a profile -- a line across a rectangle makes two, overlapping circles three; a stray line, a side drawn twice or two loops sharing a side no longer lose the profile
+- [x] A picked profile stays that region when the sketch gains or loses loops (all its pieces when a line is drawn across it; an error when it is deleted)
+- [x] A plate with a hole extrudes whichever way round its outline was drawn
+- [x] Sweep: holes in the profile are swept too (a ring gives a tube); both legs of a path with a sharp corner; a circle or ellipse as the path; a path joined in whatever order its curves were drawn
+- [x] A design with parameters that refer to later ones, or in inches, opens again; numbers are written with '.' whatever the locale; a damaged file is refused with a reason, never a crash
+- [x] DXF polyline bulges of more than half a turn; imported files keep their surfaces beside their solids
+- [x] Mirror of half a round part (ring, cylinder, ball) back into the whole; a symmetric revolve all the way round
+- [x] A kernel operation past its time limit is asked to stop and gives up cleanly (the forced stop is a last resort); every boolean is run once, not twice
+- [x] Scale: the same in every direction keeps planes and cylinders what they are (holes, sketches and extrudes still work on the result); an uneven scale's flat faces are still recognised as flat
+- [x] Thicken outwards gives a solid the right way out; Split Body keeping both gives two bodies with their own ids and every face named; no two bodies ever share an id
+- [x] Modelled thread over the whole length of a cylinder cuts its groove and nothing else
+- [x] Names hold through timeline edits: an edge is named by its faces alone (no longer renamed, with every fillet on it, by whatever was added upstream); a hole's wall, a shell's inside and the halves of a split face keep their names when sizes change
+- [x] Deleting a feature takes what is built on it and nothing else; a feature cannot be dragged past what it is built on, and says why
+- [x] Mirror in a face of the part, Move with a copy and the patterns keep every face and edge named when the copies fuse; no name is left pointing at a face that is no longer in the body
+- [x] A reference that has become several faces is never resolved by taking one of them
+- [x] An angle dimension typed as an expression is the same angle in an inch (or cm, m, ft) design
+- [x] A sketch is never solved down to a line of no length (the value is refused and the sketch stays solvable); one that already holds such a line is recovered by its dimension
+- [x] An uneven Scale keeps flat faces as planes (a stretched block takes holes, sketches and Press Pull like any other)
+- [x] Volume, area and mass readouts are right on free-form bodies (lofts, sweeps, forms, stretched and imported parts): the kernel's quick integration was up to 0.9% out on those
+- [x] Closing the window, New and Open ask before unsaved work is lost (Save / Discard / Cancel). "Unsaved" means the design differs from its file: undoing back to what was saved stops the question. A file that fails to open lets go of nothing, not even the sketch being drawn
+- [x] Autosave: an unnamed design's copy carries its own session's name; a copy left by a session that did not end properly is never written over or deleted by another; opening a file whose autosaved copy is newer says so; a recovered design counts as unsaved until it is given a name
+- [x] Save and Export are refused while a command previews (a preview never reaches a file); a save made inside a reopened sketch holds the whole model, not the roll-back the sketch is drawn in
+- [x] With a command's preview showing, a click on a body still picks the body (Move/Copy, Scale, Thicken, Combine's second tool)
+- [x] Choosing a sketch plane lights the face under the cursor once, and leaves nothing lit afterwards
+- [x] Editing a Box, Cylinder, Sphere, Torus, Cone, Wedge or Coil made with Join, Cut or Intersect: sizes stick, one placed on a face stays there, and Operation changes its boolean (Join to Cut), takes it out (New Body) or puts one in; editing the boolean opens the solid
+- [x] Hole on a face: a blind hole has the drill point it offers (118 degrees unless changed, 0 flat); where it sits is a 0-1 fraction of the face in any unit; a second face is refused with the reason rather than dropped; Flip Direction is offered only for sketch points
+- [x] Split Body with a face as the tool honours Keep Both Sides (unticked keeps the side behind the face); Boundary Fill's Intersect intersects
+- [x] Sketch solver: a group that cannot be solved is reported even when another group in the sketch solves; a failed solve leaves the sketch as it found it
+- [x] Sketch solver: an implied constraint (an extra Parallel on a rectangle) no longer freezes the sketch against later dimensions, constraints and parameters
+- [x] Sketch solver: a dimension bound to a reference dimension is right after one solve; a value arriving through a parameter is walked to in steps like a typed one, and a step that does not solve is halved (a plate with rounded corners can be halved or made a tenth as wide in one edit)
+- [x] Sketch solver: two arcs drawn as an S stay an S whichever of Tangent and Coincident is added first; a circle is never solved or dragged down to nothing (radius 0 or negative is refused)
+- [x] Sketch: Midpoint of a point and a line puts the point at the middle, in either pick order; tangent circles and that Midpoint are counted, so such sketches can read "fully constrained"
+- [x] A countersink is the head diameter asked for at the face, whatever the size of the part (it was 1.3 mm small on a 400 mm plate)
+- [x] A pattern or mirror of several features repeats them in the order they were made: a pin in a pocket, or a pocket's rounded corners, are in every copy
+- [x] One piece of a split face is pulled on its own (flat or cylindrical): the other piece stays and a named wall appears between them
+- [x] An Intersect of bodies that share nothing, and a Cut that would leave nothing, are refused with the reason and the bodies stay
+- [x] Surface Extend keeps the face's outline (a disc stays a disc, a triangle a triangle) and grows a cylinder sheet past all four edges; a trimmed curved face is refused rather than squared off
+- [x] Surface Delete Face on a solid opens it into a valid surface body; the other surface edits are refused on a solid's face instead of leaving an invalid solid
+- [x] Faces keep their names when the feature that made them is edited, so what is built on them follows: holes at sketch points (by point and part of the hole), copies in a feature pattern (by the face copied and which copy), emboss (by profile and wall), rib (sides, top, ends), lofts, coils and pipes (by the section curve that swept them and which end), and surface extrude / revolve / sweep / loft / patch / offset / ruled. A chamfered hole can be widened, a pattern respaced, an emboss raised under a sketch, a loft section moved under a fillet
+- [x] A primitive given a size below zero is built the other way from its corner or base (it was an inside-out cylinder, or a box that built nothing and said it had); a kernel error that carries no message is still an error
+- [x] Nothing is built from a value that is not a number: "nan" and "inf" are refused as parameter values, and a feature holding one is refused at once instead of leaving an invalid body or a design that cannot be saved
+- [x] In inch, cm, m and ft designs a count, a ratio or an angle written as a parameter or as arithmetic is what it says (a pattern count of n = 4 is 4, not 101); len * k with plain numbers is that many design units
+- [x] A sketch can be renamed whatever refers to its dimensions (they are also known by the sketch's number, and expressions follow a rename); a second sketch given the same name does not change what existing expressions mean
+- [x] A body keeps the name it was first shown under (Body1, Body2, ...) when other bodies are edited, moved or removed; the names are stored with the design
+- [x] A parameter or dimension cannot be given a name expressions read as a unit or a function (m, in, rad, min, pi); a symmetric pattern is the number asked for, evenly spaced; a hole drilled away from the part or wider than it, a split that parts nothing and a surface offset of an edge are refused with the reason; Undo is not offered on a new design
+- [x] A copy of a design owns its sketches; an edit that is refused, throws or is only previewed leaves nothing behind (features, sketch variables, undo entries); a parameter made and used in the same edit is known
+- [x] DXF import: mirrored entities (extrusion along -Z) land where the drawing has them; every declared unit is honoured (microns, mils, yards...); a byte-order mark and trailing blank lines are accepted; weighted splines come in on their true curve and fit-point splines as one curve; a closed polyline that repeats its first corner has no zero-length side
+- [x] Sketch: the degrees-of-freedom count is right when a constraint is implied by others (no false "fully constrained"); the constraint tools refuse a pairing the solver has no form for instead of keeping an inert constraint
+- [x] A tapered coil is as tall as its turns times its pitch; a coil whose turns would run into each other is refused; a Form bridge faces outward; a Patch needs a boundary that closes and patches each loop it is given; a single straight line can be swept into a ribbon
+- [x] The same file inserted twice is two bodies with their own ids; OBJ and 3MF exports hold surface bodies beside solids; Delete Face on a face nothing can close over is refused instead of doing nothing
+- [x] Deleting the only feature ahead of the timeline marker leaves the marker where it was (it used to jump to the end and build everything rolled back); a marker left after the last feature is the end
+- [x] A design saved while rolled back still knows what the features past the marker stand on: deleting a box takes the fillet on its edge with it (it was refused, the fillet left with nothing under it)
+- [x] An STL holding several closed skins imports as that many solids, the right way out, and the import report counts them as solids (only a file with exactly one skin became a solid)
+- [x] A long row or ring of copies builds: the copies are joined in one operation (joined one after another, 80 took two seconds and 200 never finished)
+- [x] Curves that close nothing change nothing: a rectangle with a centre mark, a stray arc or a line running in from its side extrudes as the rectangle (it was "pad failed"); a line drawn across a plate through its hole does not fill the hole in
+- [x] A picked region stays the region picked: the left of three strips given a hole is not joined by the far strip; a revolve or a sweep follows its region when a line cuts it in two; of two regions alike in everything but place, the one that is where it was
+- [x] A sketch or a Hole on a face is placed in the plane's own frame (the model's origin dropped onto it; X level, Y up on a side face), so it no longer jumps when the sketch the face came from is drawn in; designs saved before keep the frame they were drawn in
+- [x] One extrude of several prisms: both ways from the plane is one body, each boss or pocket of a multi-region Join or Cut has its own named end, the bodies of a multi-region New Body have a name each; an Intersect of several regions is with all of them
+- [x] The wall of a cut that goes through both walls of a hollow part is named, in each wall, by the faces beside it: a chamfer on the far rim follows when the cut is moved
+- [x] Thicken keeps every face's name (each is the face it was, moved; the rounds an outward offset adds are named after their edge or corner), so what stood on a face follows it
+- [x] The two faces a Split Body makes have a name each, leading to its own half, and keep it when the body changes size
+- [x] A left-hand thread winds left (it was a right-hand thread started half a turn round)
+- [x] Draft of a face that rounds run off: the rounds come out, the face is tilted, the rounds go in again; the walls beyond them stay upright (the kernel's draft leaned them too), and a draft that would move an unpicked flat face is refused with the reason
+- [x] Press Pull: a result that is no longer a solid, or far larger than the part, is never accepted (a pull on the bottom of a box with a round down one corner gave an open skin millions of millimetres wide); that pull now works, the rounds that end on the face coming out and going in again; the rim of a thin-walled shell can be pulled
+- [x] Deleting the feature a part starts from takes along what would be left with no body to act on (a Mirror of the part, a Shell), and says so by name; it used to be refused with "no base body"
+- [x] A feature that only changes a body (a Mirror of the part) cannot be moved to before the first body, and says why; on a thirteen-feature timeline every delete and every allowed move leaves a timeline that builds
+- [x] A face that answers to two names (the side of an L made of two joined boxes) keeps both through a Press Pull or a Draft of it or of a face beside it; every face of six ordinary parts pulled and pushed both ways (244 pulls) is either refused or right: a sound solid, changed the way asked, no name lost, nothing else moved
+- [x] A shell opened at a face that stands on another (the side of a boss on a box) leaves no hundredth-of-a-millimetre sliver on the face it stands on; a half-round bar shells (the kernel hands it back as it was at any wall: the wall is then made face by face, on solids with no inside corners)
+- [x] Every edge rounded and chamfered and every flat face drafted, shelled and drilled, on five ordinary parts: each is refused or leaves a sound part with every name kept
+- [x] A round on any edge and a hole on any flat face of four ordinary parts survive the part under them being resized, an undo and a redo, and a save and reopen
+- [x] Joined bodies that go from touching to overlapping when one is resized keep the names of the faces they share (names are now given after the joined faces are merged, not before), so what is built on those faces and their edges is not lost
+- [x] Two edges between the same two faces with the same faces at their ends (the two straight edges of a half-round bar, the two lines where a split hole's halves meet) are told apart by the order they come in round the face, and such corners by the edges that meet there - not by where they are, which changed whenever the part was resized; the older position-based name is still accepted from saved designs
+- [x] Extrude, all 64 combinations of operation, extent, taper and thin wall on one sketch: each gives a sound part of the right size with every face and edge named. A thin-wall extrude names its inner walls (they all had one name, and all but one lost it); a tapered extrude keeps the names of its walls; Through All reaches just past the body each way (twice the part's size, a taper closed the profile up and nothing was made); an Intersect whose other leg misses the body is not refused
+- [x] Two boxes joined, cut and intersected at 42 placements (apart, face to face, flush, overlapping): exact volume, right number of bodies, every face and edge named
+- [x] The patch at a corner where rounds or chamfers meet has a name (it had none: it could not be picked, and a Press Pull beside it left it nameless again), keeps it when the blend changes size, and gets it back when a Press Pull or a Draft takes the rounds out and remakes them
+- [x] Every part every edit of the document test leaves is looked over: each face and edge has a name that leads back to it. What that found: the walls of the second hole of a letter (a B) took the names of the first; the cells of a Boundary Fill were named by what they look like, so like faces shared one name; the corners of an all-edges fillet had none; a draft of both pieces of a split face left one piece nameless
+- [x] Random sequences of features (200 of them, twelve steps each) leave every face named after every step. What that found: Delete Face lost the names of the faces that grew to close the gap, sometimes of the whole part; a face move or a draft lost a face's name when an earlier feature had cut a piece off that face; a free-form face left alone by a face move came back unnamed
+- [x] Bodies that touch stay separate things: a Cut, an Intersect or a Split Body of several bodies is done body by body (all at once, the kernel made one face of two that lie on each other - the halves a Split Body leaves do - and gave it to both bodies, after which an edit of one left two faces under one name)
+- [x] A design built twice comes out the same, name for name: faces nothing else tells apart are told apart in the order of where they are, not the order the kernel lists them in (which changes from one run to the next - a design could fail to reopen with "... is lost")
+- [x] Thicken refuses a result whose faces cross each other (it was accepted as a body)
+- [x] The random-sequence test draws on mirror, scale, split face, split body, thicken, move, pulls on curved faces and multi-edge fillets as well, and checks after every step: every face named, no face in two bodies, a refused edit changes nothing, a second build gives the same names
+- [x] After any feature, no face belongs to two bodies (a Move Faces that pushed one body flush against another left them sharing the face between them): the second body gets its own copy, each name stays with the body it was on, and a name the step dropped is found again by its surface. Scale refuses a result that is not a sound solid (an uneven scale of a part with rounds could give one). A free-form face keeps its name through a face move on a scaled part
+- [x] Mirror, a pattern and a join treat bodies that lie face on face - the halves of a split - as the separate bodies they are. Each body is mirrored or patterned with its own copies (all at once, the result came out with a different volume from one run to the next, and bodies that only touched came out as one). A block joined across the split gives one body with no crack left where the split was; a block joined to one half leaves the other half alone
+- [x] Join, Cut and Intersect are worked out once (each was being worked out twice over)
+- [x] Out of a face is out of it on every flat face: a hole goes into the part and a sketch looks at the face from outside on a mirrored body and on a chamfer too (the kernel keeps a mirrored plane with a left-handed frame, and makes about half of all chamfer faces that way; on those the hole was drilled away from the part and an extrude went into it - on every face of a mirrored body)
+- [x] A sketch or a hole on a face at 45 degrees stands the same way round at every rebuild (the frame was chosen by whether the face was more level than upright, and at exactly 45 degrees - every chamfer - that was down to the last digit of its normal)
+- [x] A face no feature could name by what made it is named by the named faces it touches - working outward, so that a face named this way can tell its own neighbours apart - and look-alikes are counted off in the order of where they are. Nothing is named by where it is and how big any more: such a name was gone as soon as the part changed size (a round on the lip of a shelled box was lost when the wall was made thicker), and on faces the kernel does not place to the last digit (the inside of a shell, a thickened body) it changed now and then from one rebuild to the next
+- [x] Where the kernel lists several faces as having come of one, the first by place takes the plain name (the first as listed was a different one from run to run); "by place" treats positions closer than a tenth of a micron as the same
+- [x] The inside of a shell's walls has the same names whichever of the three ways the shell was made (a change of thickness can switch between them)
+- [x] The wall of a hole in a mirrored body keeps its name when the face it opens on is pulled (the kernel hands the longer wall back on the same cylinder with its axis turned round, which was "not the same surface"); and no rung of a face move leaves a face without a name
+- [x] A join holds all of what went into it: something joined that stands clear of every body is set beside them with no working-out (worked out, the kernel now and then lost it - on a body scaled unevenly and then thickened, at one rebuild and not the next), and a join that comes back without one of its parts is made again another way or refused
+- [x] The kernel's stop-watch on a feature throws only where something can catch it (thrown with nothing to catch it, the kernel's answer was to end the program)
+- [x] A shell made the long way (the body offset inward, then the wall cut through) puts the hollow together from the two skins as they are, and no longer cuts the inner one out of the outer: with nothing crossing, the kernel had only its own judgement of which lay within which, and on a thickened, rounded body that came out wrong at one rebuild in three - the same Shell worked, failed or came out inside out by chance
+- [x] Faces lying on one surface are joined the same way at every rebuild: the kernel's joiner is handed the faces in the order of where they are (handed them as a boolean left them, the same mirror of a thickened, rounded body came out with 211, 212, 213 or 214 faces from one run to the next)
+- [x] Split Body with a plane given as a direction and a distance cuts the body with that plane wherever the body stands (the cutter was laid out round the plane's origin, not the body: a part drawn 30 to one side was cut by the cutter's side as well, into an L and a block, and one further off was "not cut through"); a plane that passes the body by is refused, and one with the whole body in front of it no longer takes the body away
+- [x] A shell made the long way leaves the walls round the opening at their full height, the rim in the open face's plane, as the kernel's own shell does (the opening was cut as the whole open face pushed in, which took the ends off every wall that met it); the opened face is gone, name and all; a cut that stops short of the hollow is not passed off as a shell; and the inner skin is measured to lie a full wall inside (a part thinner than two walls gave a skin turned inside out)
+- [x] Cut and Intersect answers are measured: a cut holds no more than the body and no less than the body less the tool, and with the tool inside the body's bounds some face of the body is still there (with nothing crossing, the kernel has handed back the tool alone as the result); a wrong answer is asked for again another way, then refused. Tool bodies that touch or overlap go to the kernel one by one
+- [x] The side of a cone is named its side however wide the cone (past a 30 degree half-angle it was named as a cap - on a truncated cone under the same name as the real cap)
+- [x] A pattern along a path turns its copies with the path all the way round: on the return leg of a U they face back (they were left facing forward)
+- [x] A full round on a thin wall spans it the narrow way (it took the first pair of opposite faces it came to, which could be the wall's two ends)
+- [x] An unequal chamfer round a picked face measures its first distance on that face on every side; on a picked edge, on the face whose name comes first (it was whichever face the kernel listed first: 2 and 6 could come back as 6 and 2)
+- [x] A hole opens somewhere and takes no more than the drill holds: one that would be a sealed void inside the part is refused
+- [x] An extrude of several regions fails when one of them cannot be made, joined or cut (it went through with that boss or hole simply missing)
+- [x] No feature leaves a body inside out or with a face that goes on without end: either is refused with the reason (a Shell of a part with a round, a draft and a chamfer came back "done" with an endless flat face for its hollow, and measured minus ten to the hundred-and-first)
+- [x] Mirror and pattern copies that stand clear of the rest are set beside it with no boolean at all, and a copy that is fused in is looked for in the answer (the kernel can drop a piece that touches nothing); a revolve of several regions fails when one of them cannot be made or joined; the copies of a patterned feature go to the kernel one by one, the answer is measured against what the copies hold, and a copy that would be a sealed void is refused
+- [x] A Form cylinder and a Form torus are the size typed (they came out about 15% small); after Boundary Fill the tool bodies keep their ids and names; a draft of one piece of a split flat face tilts that piece alone (the body is parted along the split line, the piece drafted in its own part and the parts joined again), and on a curved face says why it cannot be done; deleting a dimension leaves what was written in terms of it at its value
+- [x] A hole on a face drills the body the face is on and no other; joining bodies that do not touch is refused with the reason; a design with a large import no longer re-names the import at every edit
+- [x] Form bodies are watertight solids at every smoothness, Coarse included, and after edge loops, inserted points, subdivided faces and bevels (patches are fitted so neighbours share their border curve exactly); a cage in several pieces gives a body for each; a form that cannot close is refused, not passed on leaky; each face is named after the cage face it lies on
+- [x] Sketch: a size offered in a box at what was just drawn (a rectangle's width and height, a line's length, a circle's diameter) holds nothing until a value is typed into it: the count of what is still free, and which curves are drawn as settled, are those of the sketch as it is (a rectangle drawn about the origin read "Fully constrained" with nothing dimensioned, for as long as its two boxes waited)
+- [x] Sketch: with Select, a click or Shift-click on the origin takes the origin even where a line runs through it (it took the line again, so a diagonal could not be tied to the origin from a selection)
+- [x] Hollow is previewed, when made and when edited, as the hollowed part alone: what comes out is no longer drawn see-through in the cavity, where it read as a second, smaller body inside the first
+- [x] A modelled thread is cut once: an edit elsewhere, undo and redo hand back the thread that was cut (each rebuilt it, at seconds a time); it is cut afresh only when the solid it is cut into or its own values change
+
+## 15. Mesh
+- [x] Mesh bodies in the design: a body of triangles beside the exact ones, made and changed by timeline steps, listed with the bodies (MeshN), shown and hidden by its eye, renamed, picked whole on the canvas, removed, undone and redone; the mesh a file gave is kept in the design file
+- [x] Mesh workspace (the fourth tab): Shape, Refine and Turn into pages; every step reopens on what it was given (Edit Feature)
+- [x] Insert Mesh (File > Insert, and the Shape page): STL, OBJ, PLY, 3MF, OFF; Unit, Y is up, Centre, On ground; previewed
+- [x] Tessellate a body: Deviation, Angle, Longest edge, Keep body; a face group for each face
+- [x] Repair (join points, drop empty faces, turn outward, fill holes up to a width, drop small pieces), Reduce (to a face count, a share or a tolerance), Remesh (edge length, passes), Smooth (all over or in picked face groups)
+- [x] Plane Cut (behind, in front, both as two bodies, or scored; the cut closed or left open; the plane picked, moved by a typed offset), Shell, Combine (join, cut, intersect, merge; keep tools), Separate (pieces or face groups), Reverse (whole or picked groups), Scale (one factor or three, about a point), Move (distances, an angle about an axis, copy)
+- [x] Face groups: found by a bend angle, drawn as faces of their own, picked on the canvas by the commands that take them; Erase takes groups out and fills the hole
+- [x] Mesh to solid: flat groups merged into one face each, or a face a triangle; a solid when closed, a surface when not. Mesh Section: the line a plane cuts a mesh along as a sketch of lines and arcs
+- [x] A step for exact bodies aimed at a mesh is refused with the reason, never built
+- [x] The status line says what a mesh step came to ("1,204 faces", "2 holes filled"); a selected mesh body says its faces, points, groups, pieces, area, volume and whether it is closed (Properties too)
+- [x] Export as STL (binary or text), OBJ, 3MF, PLY (binary or text), OFF, GLB, USD text: the mesh bodies as they are, the exact ones as triangles
+- [ ] Picking single triangles; Wrap and Rebuild repairs; round features recognised on the way to a solid; colours and textures of a file; a mesh's export unit and one file a body

@@ -1,0 +1,9 @@
+build/
+gate/out/
+gate/corpus/
+gate/corpus2/
+gate/corpus3/
+gate/corpus3u/
+gate/corpus_box.brep
+compile_commands.json
+.claude/
