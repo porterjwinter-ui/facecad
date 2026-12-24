@@ -61,6 +61,8 @@
 #include <TopoDS_Compound.hxx>
 #include <BRep_Builder.hxx>
 #include <Font_FontMgr.hxx>
+#include <TColStd_SequenceOfHAsciiString.hxx>
+#include <TCollection_HAsciiString.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -529,9 +531,16 @@ std::vector<Profile> profilesOf(const sketch::Sketch& s, const gp_Pln& plane) {
   }
 
   std::vector<Profile> letters;
+  // What the whole answer depends on: the loops, and each text as it stands.
+  // With that unchanged, the answer below (letters as holes in what they stand
+  // in, their middles as regions) is the one given last time, not worked out
+  // again -- it is asked for at every frame.
+  Signature whole;
+  whole.add(sig.h);
   // Text: every letter is a region of its own, holes included. Letters are
-  // added after the loops so the loops keep their indices, and they take no
-  // part in nesting -- text inside a rectangle is text, not a hole in it.
+  // added after the loops so the loops keep their indices. They do not change
+  // how deep a loop is counted, but a letter standing in a region is a hole
+  // in it (see the end of this function).
   //
   // Kept, like the loops above, for as long as the text is what and where it
   // was: laying a line of text out in a font and making faces of it is slow,
@@ -561,6 +570,7 @@ std::vector<Profile> profilesOf(const sketch::Sketch& s, const gp_Pln& plane) {
       if (e.textPath)
         for (const auto& q : polylineOf(s, e.textPath)) { what.add(q.first); what.add(q.second); }
     }
+    whole.add(what.h);
     {
       std::lock_guard<std::mutex> lock(lettersGuard);
       const auto kept = lettersKept.find(what.h);
@@ -614,7 +624,95 @@ std::vector<Profile> profilesOf(const sketch::Sketch& s, const gp_Pln& plane) {
     }
   }
 
+  static std::mutex wholeGuard;
+  static std::map<std::uint64_t, std::vector<Profile>> wholeKept;
+  if (!letters.empty()) {
+    std::lock_guard<std::mutex> lock(wholeGuard);
+    const auto kept = wholeKept.find(whole.h);
+    if (kept != wholeKept.end()) return kept->second;
+  }
+
+  // A letter drawn inside a region is a hole in that region: a disc with a
+  // word on it, extruded by its disc alone, comes out with the word cut
+  // through it. (The letter is still a region of its own, and the text whole
+  // still a pick: take the disc and the text together for a solid disc.) The
+  // region is the innermost one the letter stands in. A letter's own holes --
+  // the middle of an O -- are regions of their own (below).
+  if (!letters.empty() && !out.empty()) {
+    std::vector<TopoDS_Face> filled(out.size());
+    for (const Profile& l : letters) {
+      gp_Pnt on;
+      bool have = false;
+      for (TopExp_Explorer v(l.wire, TopAbs_VERTEX); v.More() && !have; v.Next()) {
+        on = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
+        have = true;
+      }
+      if (!have) continue;
+      int best = -1;
+      for (std::size_t i = 0; i < out.size(); ++i) {
+        if (out[i].textOwner != 0 || out[i].wire.IsNull()) continue;
+        if (best >= 0 && out[i].depth <= out[std::size_t(best)].depth) continue;
+        try {
+          if (filled[i].IsNull()) {
+            BRepBuilderAPI_MakeFace mf(plane, out[i].wire, Standard_True);
+            if (!mf.IsDone()) continue;
+            filled[i] = mf.Face();
+          }
+          BRepClass_FaceClassifier where(filled[i], on, 1e-7);
+          if (where.State() == TopAbs_IN) best = int(i);
+        } catch (const Standard_Failure&) {
+        }
+      }
+      if (best < 0) continue;
+      Profile& host = out[std::size_t(best)];
+      host.inner.push_back(l.wire);
+      host.innerOwners.insert(host.innerOwners.end(), l.edgeOwners.begin(), l.edgeOwners.end());
+    }
+  }
+
+  // The enclosed middle of a letter -- inside an O, the two inside a B -- is a
+  // region of its own: not part of the letter, not part of what the letter
+  // stands in, and pickable by itself (to keep the middle of an O when a word
+  // is cut through a plate, or to raise it). They come after every letter, so
+  // no loop and no letter changes its place in the list.
+  std::vector<Profile> middles;
+  for (const Profile& l : letters) {
+    std::size_t owner = 0;                       // where this hole's edges start in innerOwners
+    for (std::size_t h = 0; h < l.inner.size(); ++h) {
+      TopTools_IndexedMapOfShape edges;
+      TopExp::MapShapes(l.inner[h], TopAbs_EDGE, edges);
+      const std::size_t count = std::size_t(edges.Extent());
+      Profile m;
+      m.wire = l.inner[h];
+      for (std::size_t i = 0; i < count && owner + i < l.innerOwners.size(); ++i)
+        m.edgeOwners.push_back(l.innerOwners[owner + i]);
+      owner += count;
+      m.depth = l.depth + 1;
+      const std::uint64_t letter = l.sides.empty() ? std::uint64_t(l.textOwner) : l.sides.front();
+      m.sides.push_back(hashCombine(hashCombine(0x4D49444Cull, letter), std::uint64_t(h)) * 2);
+      try {
+        BRepBuilderAPI_MakeFace mf(plane, m.wire, Standard_True);
+        if (!mf.IsDone()) continue;
+        GProp_GProps g;
+        BRepGProp::SurfaceProperties(mf.Face(), g);
+        const gp_Vec c(plane.Location(), g.CentreOfMass());
+        m.cu = c.Dot(gp_Vec(plane.Position().XDirection()));
+        m.cv = c.Dot(gp_Vec(plane.Position().YDirection()));
+      } catch (const Standard_Failure&) {
+        continue;
+      }
+      middles.push_back(std::move(m));
+    }
+  }
+
+  const bool lettered = !letters.empty();
   for (auto& l : letters) out.push_back(std::move(l));
+  for (auto& m : middles) out.push_back(std::move(m));
+  if (lettered) {
+    std::lock_guard<std::mutex> lock(wholeGuard);
+    if (wholeKept.size() > 64) wholeKept.clear();
+    wholeKept[whole.h] = out;
+  }
   return out;
 }
 
@@ -676,6 +774,15 @@ std::vector<std::pair<double,double>> polylineOf(const sketch::Sketch& s, sketch
 
 namespace {
 
+// One at a time through anything that reads a font or the outlines kept of
+// one: the canvas asks at every frame, and a rebuild may be on another thread
+// asking for the same letters. (A font object draws its glyphs into itself.)
+// Taken before any narrower lock below.
+std::recursive_mutex& textGuard() {
+  static std::recursive_mutex m;
+  return m;
+}
+
 Handle(StdPrs_BRepFont) fontFor(const sketch::Entity& e) {
   // The same text at the same size is the same font object: FreeType setup is
   // the slow part, and the glyph cache lives in the font.
@@ -716,6 +823,7 @@ std::vector<char32_t> codePoints(const std::string& s) {
 // canvas asks at every frame.
 bool textExtent(const sketch::Entity& e, double& x0, double& y0, double& x1, double& y1) {
   struct Entry { std::string key; double b[4] = {0, 0, 0, 0}; bool ok = false; };
+  std::lock_guard<std::recursive_mutex> text(textGuard());
   static std::mutex guard;
   static std::vector<Entry> kept;
   const std::string key = e.text + '\x1f' + e.font + '\x1f' + std::to_string(e.textHeight) +
@@ -784,6 +892,16 @@ bool boxedPlace(const sketch::Sketch& s, const sketch::Entity& e, double& x, dou
 
 }  // namespace
 
+std::vector<std::string> textFonts() {
+  std::lock_guard<std::recursive_mutex> text(textGuard());
+  std::vector<std::string> out;
+  TColStd_SequenceOfHAsciiString names;
+  Font_FontMgr::GetInstance()->GetAvailableFontsNames(names);
+  for (int i = 1; i <= names.Length(); ++i) out.push_back(names.Value(i)->ToCString());
+  return out;
+}
+
+
 bool textPlace(const sketch::Sketch& s, sketch::EntityId id, double& x, double& y, double& angle) {
   const sketch::Entity* e = s.entity(id);
   if (!e || e->type != sketch::GeomType::Text) return false;
@@ -841,6 +959,7 @@ bool unboxText(sketch::Sketch& s, sketch::EntityId id) {
 TopoDS_Shape textShape(const sketch::Sketch& s, sketch::EntityId id, const gp_Pln& plane) {
   const sketch::Entity* e = s.entity(id);
   if (!e || e->type != sketch::GeomType::Text || e->text.empty()) return TopoDS_Shape();
+  std::lock_guard<std::recursive_mutex> text(textGuard());
   double x = 0, y = 0;
   s.pointAt(id, 0, x, y);
   try {
@@ -965,6 +1084,7 @@ std::vector<std::vector<std::pair<double,double>>> textOutlines(const sketch::Sk
   // anchor and the angle are applied after. The painter asks every frame and
   // a drag moves the anchor every frame, so neither may cost a font render.
   struct Entry { std::string key; Loops loops; };
+  std::lock_guard<std::recursive_mutex> text(textGuard());
   static std::vector<Entry> cache;
   double x = 0, y = 0, turned = e->textAngle;
   s.pointAt(id, 0, x, y);

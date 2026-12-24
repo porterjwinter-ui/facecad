@@ -6,6 +6,7 @@
 #include <QFontInfo>
 #include <QPointer>
 #include <QStyleFactory>
+#include <QToolTip>
 #include <QPalette>
 #include <QWidget>
 
@@ -188,8 +189,18 @@ QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus {
 QLineEdit:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled {
     background: @surface; color: @textFaint; border-color: @line;
 }
-QComboBox::drop-down { border: 0; width: 18px; }
-QComboBox::down-arrow { image: none; }
+/* A list says it is one: a small arrow at its right end. (Drawn as a border
+   triangle, so it takes the theme's colour and needs no picture.) */
+QComboBox::drop-down { border: 0; width: 22px; subcontrol-origin: padding; subcontrol-position: center right; }
+QComboBox::down-arrow {
+    image: none;
+    width: 0; height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid @textDim;
+    margin-right: 8px;
+}
+QComboBox::down-arrow:hover { border-top-color: @text; }
 QComboBox QAbstractItemView {
     background: @raised;
     border: 1px solid @border;
@@ -287,9 +298,11 @@ QScrollBar::handle:hover { background: @borderHi; }
 QScrollBar::add-line, QScrollBar::sub-line,
 QScrollBar::add-page, QScrollBar::sub-page { background: none; border: 0; height: 0; width: 0; }
 
+/* Square-cornered on purpose: a tool tip is a window of its own and is not
+   see-through, so rounded corners leave black ones behind them. */
 QToolTip {
-    background: @overlay; color: @text;
-    border: 1px solid @border; border-radius: @rsm; padding: 5px 8px;
+    background-color: @overlay; color: @text;
+    border: 1px solid @border; padding: 5px 8px;
 }
 
 QSplitter::handle { background: @line; }
@@ -364,6 +377,22 @@ void applyColours(QApplication& app) {
   for (auto role : {QPalette::Text, QPalette::ButtonText, QPalette::WindowText})
     p.setColor(QPalette::Disabled, role, QColor(kTextFaint));
   app.setPalette(p);
+  // Tool tips keep a palette of their own, taken from the desktop's theme when
+  // the app starts: on a dark desktop that is black, whatever mode the app is
+  // in. They are given the app's colours outright, in every role one is
+  // painted from.
+  {
+    QPalette tip = p;
+    for (auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+      tip.setColor(group, QPalette::ToolTipBase, QColor(kOverlay));
+      tip.setColor(group, QPalette::ToolTipText, QColor(kText));
+      tip.setColor(group, QPalette::Window, QColor(kOverlay));
+      tip.setColor(group, QPalette::Base, QColor(kOverlay));
+      tip.setColor(group, QPalette::WindowText, QColor(kText));
+      tip.setColor(group, QPalette::Text, QColor(kText));
+    }
+    QToolTip::setPalette(tip);
+  }
   app.setStyleSheet(styleSheet());
 }
 }  // namespace

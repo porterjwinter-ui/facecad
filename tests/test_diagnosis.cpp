@@ -539,8 +539,45 @@ static void probesLeaveNoTrace() {
   check(stable, "a second solve of an unchanged sketch lands on the same numbers");
 }
 
+// A box with its four corners on a circle. A rectangle with three corners on
+// a circle has its fourth there too, so one of the four "on the circle"
+// constraints takes no freedom away -- but only EXACTLY on the solution, which
+// is where a rank threshold as tight as the solver's own accuracy cannot see
+// it. The circle can still be made bigger: that must be counted.
+static void boxInACircle() {
+  Sketch s;
+  auto c = s.addCircle(0, 0, 10);
+  s.constrain(ConstraintType::CoordinateX, {c}, {2}, 0.0);
+  s.constrain(ConstraintType::CoordinateY, {c}, {2}, 0.0);
+  const double k = 10 / std::sqrt(2.0), w = 8, h = 6;
+  (void)k;
+  auto a = s.addLine(-w, -h, w, -h), b = s.addLine(w, -h, w, h), d = s.addLine(w, h, -w, h), e = s.addLine(-w, h, -w, -h);
+  s.constrain(ConstraintType::Coincident, {a, b}, {1, 0});
+  s.constrain(ConstraintType::Coincident, {b, d}, {1, 0});
+  s.constrain(ConstraintType::Coincident, {d, e}, {1, 0});
+  s.constrain(ConstraintType::Coincident, {e, a}, {1, 0});
+  s.constrain(ConstraintType::Horizontal, {a});
+  s.constrain(ConstraintType::Horizontal, {d});
+  s.constrain(ConstraintType::Vertical, {b});
+  s.constrain(ConstraintType::Vertical, {e});
+  for (auto l : {a, b, d, e}) s.constrain(ConstraintType::PointOnObject, {l, c}, {0, 0});
+  Diagnosis dg = s.solve();
+  check(dg.status == SolveStatus::Ok || dg.status == SolveStatus::Redundant, "a box with its corners on a circle solves");
+  check(dg.dof == 2, "it can still change its radius and its proportions: 2 free (" + std::to_string(dg.dof) +
+                         ", structural " + std::to_string(dg.structuralDof) + ", generic " + std::to_string(dg.genericDof) + ")");
+  s.constrain(ConstraintType::Equal, {a, b});
+  dg = s.solve();
+  check(dg.dof == 1 && !dg.fullyConstrained(),
+        "made square it can still change its radius: 1 free, not fully constrained (" + std::to_string(dg.dof) +
+            ", structural " + std::to_string(dg.structuralDof) + ", generic " + std::to_string(dg.genericDof) + ")");
+  check(!dg.entityFullyConstrained(c), "and the circle is one of the things that can still move");
+}
+
 int main() {
   std::printf("structural diagnosis conformance\n");
+
+  std::printf("\n-- a box in a circle\n");
+  boxInACircle();
 
   std::printf("\n-- gradients\n");
   gradientsAreExact();

@@ -662,6 +662,61 @@ int main() {
     }
   }
 
+  // --- a word on a disc: the disc alone is the disc with the word cut out ------
+  {
+    Document d;
+    FeatureId sk = 0;
+    d.transact("sketch", [&] {
+      sk = d.addSketch();
+      d.sketchOf(sk)->addCircle(0, 0, 40);
+      d.sketchOf(sk)->addText(-25, -5, "BOLT 8", "DejaVu Sans", 10);
+    });
+    const auto regions = profilesOf(*d.sketchOf(sk));
+    int disc = -1, letters = 0, middles = 0;
+    for (std::size_t i = 0; i < regions.size(); ++i) {
+      if (regions[i].textOwner) ++letters;
+      else if (regions[i].inner.empty() && int(i) > 0) ++middles;
+      else if (disc < 0) disc = int(i);
+    }
+    check(disc == 0 && letters == 5 && regions[0].inner.size() == 5,
+          "a word on a disc: the disc has each letter as a hole (" + std::to_string(regions.size()) + " regions, " +
+              std::to_string(letters) + " letters, " + std::to_string(disc < 0 ? 0 : regions[std::size_t(disc)].inner.size()) + " holes)");
+    check(middles == 5, "and the middles of B, O and 8 are regions of their own (" + std::to_string(middles) + ")");
+    const auto t0 = std::chrono::steady_clock::now();
+    FeatureId pad = 0;
+    const auto rep = d.transact("pad", [&] { pad = d.addPadEx(sk, 5, 0, 0, 0, 0); });
+    const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const double solid = M_PI * 40 * 40 * 5;
+    const double got = d.body().isNull() ? 0 : measuredVolume(d.body().shape()).Mass();
+    check(rep.ok && got > 0 && got < solid - 1, "extruded by its disc alone it is the disc with the word cut through (" +
+                                                    std::to_string(got) + " of " + std::to_string(solid) + ", " + rep.error + ")");
+    check(took < 4000, "in " + std::to_string(took) + " ms");
+
+    // Every region of it picked -- the disc, the letters and their middles --
+    // is the plain disc again, and no slower: one outline, not eleven prisms
+    // joined wall to wall.
+    Document all;
+    FeatureId s2 = 0;
+    all.transact("sketch", [&] {
+      s2 = all.addSketch();
+      all.sketchOf(s2)->addCircle(0, 0, 40);
+      all.sketchOf(s2)->addText(-25, -5, "BOLT 8", "DejaVu Sans", 10);
+    });
+    std::string every;
+    for (std::size_t i = 0; i < regions.size(); ++i) every += (i ? "," : "") + std::to_string(i);
+    const auto t1 = std::chrono::steady_clock::now();
+    const auto rep2 = all.transact("pad", [&] {
+      const FeatureId p2 = all.addPad(s2, 5, 0);
+      all.feature(p2)->setP("profile", -1);
+      all.feature(p2)->props["profiles"] = every;
+    });
+    const double took2 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    const double got2 = all.body().isNull() ? 0 : measuredVolume(all.body().shape()).Mass();
+    check(rep2.ok && std::fabs(got2 - solid) < 1e-3 * solid, "with every region of it picked it is the whole disc (" +
+                                                               std::to_string(got2) + " of " + std::to_string(solid) + ", " + rep2.error + ")");
+    check(took2 < 1000, "in " + std::to_string(took2) + " ms");
+  }
+
   // --- text is quick enough to type and to drag ------------------------------
   //
   // The Text dialog shows the text in the sketch as it is typed, and a text

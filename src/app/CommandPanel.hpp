@@ -93,6 +93,11 @@ public:
   bool    previewOk() const { return myPreviewOk; }
   // Run the pending preview now rather than on the next timer tick.
   void flush();
+  // The preview as it stands with `more` done to the design on top of it,
+  // and the parts shown where that puts them: for a fit's motion played
+  // while its card is open (nothing of the card changes). With nothing more,
+  // the preview as it was. False when there is no good preview to add to.
+  bool previewWith(const std::function<void()>& more);
   // The sizes remembered from one command to the next belong to the design
   // they were used in: another design starts afresh.
   void forgetSizes() { myLast.clear(); }

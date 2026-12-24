@@ -38,6 +38,9 @@ inline QString shownName(const QString& name) {
       // parts and the fits between them
       {"Part Fit", "Fit"},
       {"Insert Part", "Insert"},
+      {"Fit Min", "Set min"},
+      {"Fit Max", "Set max"},
+      {"Fit Free", "Free"},
       // looking and checking
       {"Look At", "Look"},
       {"Home View", "Home"},

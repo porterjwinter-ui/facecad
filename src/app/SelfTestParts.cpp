@@ -26,6 +26,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QMouseEvent>
 #include <QFile>
 #include <QPushButton>
 #include <QTreeWidgetItem>
@@ -166,7 +167,7 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
   const std::size_t stepsBefore = doc.features().size();
   w.runCommand("parts.fit");
   check(panel.running() && panel.title() == "Fit" && panel.rowShown("motion") && panel.rowShown("offset") && panel.rowShown("angle") &&
-            panel.rowShown("flip") && !panel.rowShown("limits") && !panel.rowShown("tmin"),
+            panel.rowShown("flip") && !panel.rowShown("lim") && !panel.rowShown("tmin"),
         "Fit: A, B, Motion, Offset, Angle, Flip -- and no limits for a fit that is fixed");
   panel.setPicks("a", {top});
   panel.setPicks("b", {under});
@@ -175,8 +176,12 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
   check(panel.previewOk() && !vp.hasGhost() && vp.movedShown() && at(shown(55, 5, 0), 10, 10, 20) &&
             doc.features().size() == stepsBefore + 1,
         "its preview is the part itself, standing where the fit would put it " + said(shown(55, 5, 0)));
+  check(vp.motionMarks().size() == 1 && vp.motionMarks()[0].kind == 0 && vp.motionMarks()[0].at.Distance(gp_Pnt(10, 10, 20)) < 1e-6 &&
+            w.motionFit() != 0,
+        "and a lock at its reference: fixed, it will not move");
   panel.accept();
   pump(40);
+  check(vp.motionMarks().empty() && w.motionFit() == 0, "the card closed, nothing is drawn of it");
   const fc::FeatureId fit = doc.fits().empty() ? 0 : doc.fits().front().id;
   {
     const auto all = doc.fits();
@@ -274,7 +279,7 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
         "editing the fit opens the same card, on what it was made from");
   panel.setChoice("motion", 2);
   panel.flush();
-  check(panel.previewOk() && panel.rowShown("limits") && !panel.rowShown("tmin"), "Turn: limits are offered");
+  check(panel.previewOk() && panel.rowShown("lim") && !panel.rowShown("tmin"), "Turn: limits are offered");
   panel.accept();
   pump(40);
   {
@@ -325,10 +330,18 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
   }
   // A limit, typed on the card: asked 90, held at 45, and said.
   w.editFeature(fit);
-  panel.setFlag("limits", true);
+  panel.setChoice("lim", 3);
   panel.flush();
-  check(panel.rowShown("tmin") && panel.rowShown("tmax") && !panel.rowShown("smin"), "Limits: Min and Max, in degrees for a turn");
-  panel.setText("tmin", "0");
+  check(panel.rowShown("tmin") && panel.rowShown("tmax") && !panel.rowShown("smin") && !panel.rowShown("lim2"),
+        "Limits, Min Max: a least and a most, in degrees for a turn");
+  panel.setChoice("lim", 2);
+  panel.flush();
+  check(!panel.rowShown("tmin") && panel.rowShown("tmax"), "Limits, Max: the most by itself");
+  {
+    const auto& marks = vp.motionMarks();
+    check(marks.size() == 1 && marks[0].kind == 2 && marks[0].hasMax[0] && !marks[0].hasMin[0] && w.motionFit() == fit,
+          "the card draws the turn on the model, stopped at its most and open the other way");
+  }
   panel.setText("tmax", "45");
   panel.flush();
   panel.accept();
@@ -337,7 +350,7 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
     const auto all = doc.fits();
     const fc::Document::FitInfo* f = fitOf(all, fit);
     const double turned = gp_Vec(axis, before).Angle(gp_Vec(axis, shown(60, 5, 0))) * 180.0 / M_PI;
-    check(f && f->hasMax[0] && std::fabs(f->max[0] - M_PI / 4) < 1e-9 && std::fabs(f->value[0] - M_PI / 2) < 1e-9 &&
+    check(f && f->hasMax[0] && !f->hasMin[0] && std::fabs(f->max[0] - M_PI / 4) < 1e-9 && std::fabs(f->value[0] - M_PI / 2) < 1e-9 &&
               std::fabs(f->used[0] - M_PI / 4) < 1e-9 && f->held[0] && std::fabs(turned - 45.0) < 1e-6,
           "Max 45: asked for 90, the block stands at 45 (" + num(turned) + ")");
     check(w.fitChip(0)->value() == "45" && w.fitChip(0)->warned(), "the chip says 45, outlined in the error colour: held at its limit");
@@ -431,8 +444,11 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
     const fc::FeatureId p1 = makePart(w, b1, "Base"), p2 = makePart(w, b2, "Block");
     const fc::ElementKey onBase = faceAt(doc, gp_Pnt(10, 10, 20)), onBlock = faceAt(doc, gp_Pnt(55, 5, 10));
     w.runCommand("parts.fit");
-    QPointF pa, pb;
-    const bool seen = vp.screenPointOf(onBase, pa) && vp.screenPointOf(onBlock, pb);
+    // (Off the middle of each face: seen from the home corner the middle of
+    // a box's top is exactly in front of its far upright edge, and an edge
+    // behind the cursor is what a command that takes edges is given.)
+    const QPointF pa = vp.toScreen(gp_Pnt(6, 8, 20)), pb = vp.toScreen(gp_Pnt(53, 4, 10));
+    const bool seen = true;
     vp.clickAt(pa.x(), pa.y());
     pump(30);
     check(seen && panel.args().pick("a") == onBase && panel.focusedInput() == "b", "a click on the base's top is A, and B is asked for next");
@@ -457,6 +473,200 @@ void selfTestParts(MainWindow& w, const std::function<void(bool, const std::stri
     pump(30);
     check(doc.fits().empty() && !vp.movedShown() && p1 && p2, "cancelled: no fit, and nothing moved");
   }
+
+  // ---- what a fit allows: drawn, dragged with the mouse, and limited
+  {
+    using Motion = fc::Document::FitMotion;
+    const fc::FeatureId b2 = bodyFrom(doc, 50);
+    auto blockAt = [&](double x, double y, double z) { return gp_Pnt(x, y, z).Transformed(vp.shownPlacement(b2)); };
+    auto fitNow = [&](fc::FeatureId id) {
+      for (const auto& f : doc.fits())
+        if (f.id == id) return f;
+      return fc::Document::FitInfo();
+    };
+    w.runCommand("parts.fit");
+    panel.setPicks("a", {faceAt(doc, gp_Pnt(10, 10, 20))});
+    panel.setPicks("b", {faceAt(doc, gp_Pnt(55, 5, 0))});
+    panel.setChoice("motion", 1);
+    panel.flush();
+    pump(30);
+    {
+      const auto& marks = vp.motionMarks();
+      QPointF least, most;
+      const bool ends = vp.motionEnd(0, 1, false, least) && vp.motionEnd(0, 1, true, most);
+      check(panel.previewOk() && marks.size() == 1 && marks[0].kind == 1 && !marks[0].hasMin[1] && !marks[0].hasMax[1] &&
+                std::fabs(gp_Vec(marks[0].axis).Dot(gp_Vec(0, 0, 1))) > 0.999 && ends &&
+                std::hypot(most.x() - least.x(), most.y() - least.y()) > 40,
+            "Slide, in the card: a straight arrow along the axis, at the fit's reference");
+      check(!w.motionPlaying(), "the motion is not played while the tests run");
+      const bool played = w.playFitMotion(true);
+      pump(120);
+      const bool moving = w.motionPlaying() && panel.previewOk();
+      pump(900);
+      check(played && moving && !w.motionPlaying() && panel.previewOk() && blockAt(55, 5, 0).Distance(gp_Pnt(10, 10, 20)) < 1e-6 &&
+                doc.previewing(),
+            "asked for, it is played once -- the part along its slide and back -- and the card is as it was");
+    }
+    panel.accept();
+    pump(40);
+    const fc::FeatureId fit = doc.fits().empty() ? 0 : doc.fits().front().id;
+    check(fit && fitNow(fit).motion == Motion::Slide && w.fitValues().size() == 1 && w.fitChip(0)->value() == "0", "a fit that slides, at 0");
+
+    // Pointed at, selected: the arrow outside the card.
+    check(vp.motionMarks().empty(), "nothing is drawn until the fit is pointed at or selected");
+    w.glowStep(fit);
+    check(vp.motionMarks().size() == 1 && w.motionFit() == fit, "its step pointed at: the arrow shows");
+    w.glowStep(0);
+    check(vp.motionMarks().empty(), "and goes with the cursor");
+
+    // Dragged: the cursor's travel along the axis as it lies on screen.
+    const gp_Pnt grab = blockAt(53, 4, 10);
+    const QPointF from = vp.toScreen(grab);
+    const QPointF perMm = (vp.toScreen(grab.Translated(gp_Vec(0, 0, 10))) - from) / 10.0;
+    auto press = [&](const QPointF& at) {
+      QMouseEvent e(QEvent::MouseButtonPress, at, vp.mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(&vp, &e);
+    };
+    auto move = [&](const QPointF& at) {
+      QMouseEvent e(QEvent::MouseMove, at, vp.mapToGlobal(at), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(&vp, &e);
+    };
+    auto release = [&](const QPointF& at) {
+      QMouseEvent e(QEvent::MouseButtonRelease, at, vp.mapToGlobal(at), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+      QApplication::sendEvent(&vp, &e);
+      pump(40);
+    };
+    auto drag = [&](const QPointF& a, const QPointF& b, bool letGo = true) {
+      press(a);
+      for (int i = 1; i <= 6; ++i) move(a + (b - a) * (i / 6.0));
+      if (letGo) release(b);
+    };
+    const std::string undoBefore = doc.undoLabel();
+    drag(from, from + perMm * 6.0, false);
+    {
+      const auto& marks = vp.motionMarks();
+      check(vp.partDragging() && !doc.previewing() && std::fabs(fitNow(fit).value[0]) < 1e-12 &&
+                blockAt(55, 5, 0).Distance(gp_Pnt(10, 10, 26)) < 1e-6 && w.fitChip(0)->value() == "6" && marks.size() == 1 &&
+                std::fabs(marks[0].now[1] - 6) < 1e-9,
+            "pressed on the block and dragged up its axis: it follows, 6 along, and the design is not yet changed " +
+                said(blockAt(55, 5, 0)));
+    }
+    release(from + perMm * 6.0);
+    check(!vp.partDragging() && std::fabs(fitNow(fit).value[0] - 6) < 1e-9 && blockAt(55, 5, 0).Distance(gp_Pnt(10, 10, 26)) < 1e-6 &&
+              vp.selectionCount() == 0 && w.selectedFit() == fit && doc.lastRebuiltFrom() == doc.features().size(),
+          "let go: the fit is at 6, along its axis and no other way, and nothing was selected or rebuilt");
+    w.doUndo();
+    pump(30);
+    check(std::fabs(fitNow(fit).value[0]) < 1e-12 && doc.undoLabel() == undoBefore && w.fitChip(0)->value() == "0",
+          "one step to undo: at 0 again");
+    // Across the axis: the part does not go where its fit does not let it.
+    {
+      const QPointF across(-perMm.y(), perMm.x());
+      drag(from, from + across / std::hypot(across.x(), across.y()) * 60.0);
+      check(std::fabs(fitNow(fit).value[0]) < 1e-12 && doc.undoLabel() == undoBefore && blockAt(55, 5, 0).Distance(gp_Pnt(10, 10, 20)) < 1e-6,
+            "dragged across its axis it stays where it is, and there is nothing to undo");
+    }
+    // A press that does not move is a click.
+    vp.clickAt(from.x(), from.y());
+    pump(30);
+    check(vp.selectionCount() == 1 && std::fabs(fitNow(fit).value[0]) < 1e-12 && w.selectedFit() == 0,
+          "a press that does not move selects, as ever");
+    vp.clearSelection();
+    pump(20);
+
+    // Limits on the model: the selected fit's Min and Max, typed.
+    w.selectFit(fit);
+    pump(30);
+    check(w.selectedFit() == fit && w.limitChip(0, false)->isVisibleTo(&vp) && w.limitChip(0, true)->isVisibleTo(&vp) &&
+              !w.limitChip(1, true)->isVisibleTo(&vp) && w.limitChip(0, true)->tag() == "Max" &&
+              w.limitChip(0, true)->value() == QString::fromUtf8("–") && w.fitPill()->isVisibleTo(&vp) && vp.motionMarks().size() == 1,
+          "selected: a Min and a Max chip at the ends of its arrow, a dash for no limit, and Set min / Set max by its number");
+    w.limitChip(0, true)->type("4");
+    pump(60);
+    check(fitNow(fit).hasMax[0] && !fitNow(fit).hasMin[0] && std::fabs(fitNow(fit).max[0] - 4) < 1e-9 && w.limitChip(0, true)->value() == "4" &&
+              vp.motionMarks().size() == 1 && vp.motionMarks()[0].hasMax[1] && std::fabs(vp.motionMarks()[0].max[1] - 4) < 1e-9,
+          "4 typed on Max: a most by itself, and the arrow ends there");
+    {
+      QPointF end;
+      const bool there = vp.motionEnd(0, 1, true, end);
+      const QPointF want = vp.toScreen(gp_Pnt(10, 10, 24));
+      check(there && std::hypot(end.x() - want.x(), end.y() - want.y()) < 1.5, "exactly there: 4 up the axis from the reference");
+    }
+    // Dragged past it: held, shown held, and let go AT the limit.
+    drag(from, from + perMm * 10.0, false);
+    check(vp.partDragging() && blockAt(55, 5, 0).Distance(gp_Pnt(10, 10, 24)) < 1e-6 && w.fitChip(0)->value() == "4" && w.fitChip(0)->warned() &&
+              vp.motionMarks().size() == 1 && vp.motionMarks()[0].held[1],
+          "dragged past its most it stops at 4: the chip and the arrow say held");
+    release(from + perMm * 10.0);
+    check(std::fabs(fitNow(fit).value[0] - 4) < 1e-9 && !fitNow(fit).held[0] && !w.fitChip(0)->warned(), "let go, it is at 4: at its limit, not past it");
+    w.doUndo();
+    pump(30);
+    check(std::fabs(fitNow(fit).value[0]) < 1e-12 && fitNow(fit).hasMax[0], "one step to undo, and the limit stays");
+    // The pill: a limit where the part stands; the card agrees with the model.
+    w.selectFit(fit);
+    w.action("Fit Min")->trigger();
+    pump(40);
+    check(fitNow(fit).hasMin[0] && std::fabs(fitNow(fit).min[0]) < 1e-12 && fitNow(fit).hasMax[0] && w.limitChip(0, false)->value() == "0",
+          "Set min: the least is where the part is now");
+    w.editFeature(fit);
+    check(panel.running() && panel.args().choice("lim") == 3 && std::fabs(panel.args().number("smax") - 4) < 1e-9 &&
+              std::fabs(panel.args().number("smin")) < 1e-9 && panel.rowShown("smin") && panel.rowShown("smax"),
+          "the fit's card opens on the same limits");
+    panel.cancel();
+    pump(30);
+    w.selectFit(fit);
+    w.limitChip(0, false)->type("off");
+    pump(60);
+    check(!fitNow(fit).hasMin[0] && fitNow(fit).hasMax[0], "\"off\" typed on Min takes that limit away, and leaves the other");
+    w.doUndo();
+    pump(30);
+    check(fitNow(fit).hasMin[0], "undone: it is back");
+    w.selectFit(fit);
+    w.action("Fit Free")->trigger();
+    pump(40);
+    check(!fitNow(fit).hasMin[0] && !fitNow(fit).hasMax[0] && w.limitChip(0, true)->value() == QString::fromUtf8("–"), "Free: no limits");
+
+    // A turn: the angle the cursor sweeps round the axis, as it is seen.
+    doc.setFitMotion(fit, Motion::Turn);
+    w.refreshAll();
+    w.selectFit(0);
+    pump(40);
+    {
+      const QPointF centre = vp.toScreen(gp_Pnt(10, 10, 20));
+      const gp_Pnt held = blockAt(58, 8, 10);
+      const QPointF a = vp.toScreen(held);
+      const double by = 30.0 * M_PI / 180.0;
+      const QPointF r = a - centre;
+      const QPointF b = centre + QPointF(r.x() * std::cos(by) - r.y() * std::sin(by), r.x() * std::sin(by) + r.y() * std::cos(by));
+      press(a);
+      for (int i = 1; i <= 10; ++i) {
+        const double t = by * i / 10.0;
+        move(centre + QPointF(r.x() * std::cos(t) - r.y() * std::sin(t), r.x() * std::sin(t) + r.y() * std::cos(t)));
+      }
+      const bool dragging = vp.partDragging() && vp.motionMarks().size() == 1 && vp.motionMarks()[0].kind == 2;
+      release(b);
+      const double turned = fitNow(fit).value[0] * 180.0 / M_PI;
+      const QPointF after = vp.toScreen(blockAt(58, 8, 10));
+      const double followed = (after.x() - a.x()) * (b.x() - a.x()) + (after.y() - a.y()) * (b.y() - a.y());
+      check(dragging && std::fabs(turned) > 10.0 && std::fabs(turned - std::round(turned)) < 1e-6 && followed > 0 &&
+                blockAt(55, 5, 0).Distance(gp_Pnt(10, 10, 20)) < 1e-6 && std::fabs(blockAt(55, 5, 10).Z() - 30) < 1e-6,
+            "dragged round its axis the block turns with the cursor, about the axis and no other way (" + num(turned) + ")");
+      w.doUndo();
+      pump(30);
+      check(std::fabs(fitNow(fit).value[0]) < 1e-12, "one step to undo");
+    }
+    // Fixed: it does not move, and says so.
+    doc.setFitMotion(fit, Motion::Fixed);
+    w.refreshAll();
+    pump(30);
+    {
+      const QPointF a = vp.toScreen(blockAt(53, 4, 10));
+      drag(a, a + QPointF(0, -50));
+      check(!vp.partDragging() && w.statusText() == "Fixed" && blockAt(55, 5, 0).Distance(gp_Pnt(10, 10, 20)) < 1e-6,
+            "a part held by a fixed fit does not move: \"Fixed\"");
+      vp.clearSelection();
+    }
+  }
 }
 
 void selfShotParts(MainWindow& w, const std::function<void(const char*)>& shot) {
@@ -476,12 +686,12 @@ void selfShotParts(MainWindow& w, const std::function<void(const char*)>& shot) 
   panel.setPicks("a", {faceAt(doc, gp_Pnt(10, 10, 20))});
   panel.setPicks("b", {faceAt(doc, gp_Pnt(55, 5, 0))});
   panel.setChoice("motion", 2);
-  panel.setFlag("limits", true);
+  panel.setChoice("lim", 3);
   panel.flush();
   vp.fitAll();
   pump(120);
   shot("fit-card");
-  panel.setFlag("limits", false);
+  panel.setChoice("lim", 0);
   panel.flush();
   panel.accept();
   pump(80);
@@ -519,4 +729,44 @@ void selfShotParts(MainWindow& w, const std::function<void(const char*)>& shot) 
   if (w.clashLamp()->isVisible()) w.clashLamp()->click();
   pump(120);
   shot("clash-lamp");
+  if (w.clashShown()) w.clashLamp()->click();
+  w.doUndo();
+  pump(60);
+  // The turn selected: its arc, with a least and a most on the model.
+  w.selectFit(fit);
+  w.setFitLimit(fit, 0, false, true, -20.0 * M_PI / 180.0);
+  w.selectFit(fit);
+  w.setFitLimit(fit, 0, true, true, 70.0 * M_PI / 180.0);
+  w.selectFit(fit);
+  pump(120);
+  shot("fit-turn-limits");
+  // A slide: the straight arrow, open both ways.
+  doc.setFitMotion(fit, fc::Document::FitMotion::Slide);
+  w.refreshAll();
+  w.selectFit(fit);
+  vp.fitAll();
+  pump(120);
+  shot("fit-slide-arrow");
+  // Dragged up its axis past a most of 6: held there, the button still down.
+  w.setFitLimit(fit, 0, true, true, 6.0);
+  w.selectFit(0);
+  pump(60);
+  {
+    const fc::FeatureId b2 = bodyFrom(doc, 50);
+    const gp_Pnt grab = gp_Pnt(53, 4, 10).Transformed(vp.shownPlacement(b2));
+    const QPointF from = vp.toScreen(grab);
+    const QPointF to = from + (vp.toScreen(grab.Translated(gp_Vec(0, 0, 10))) - from);
+    QMouseEvent down(QEvent::MouseButtonPress, from, vp.mapToGlobal(from), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&vp, &down);
+    for (int i = 1; i <= 6; ++i) {
+      const QPointF at = from + (to - from) * (i / 6.0);
+      QMouseEvent step(QEvent::MouseMove, at, vp.mapToGlobal(at), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(&vp, &step);
+    }
+    pump(120);
+    shot("fit-drag-held");
+    QMouseEvent up(QEvent::MouseButtonRelease, to, vp.mapToGlobal(to), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&vp, &up);
+    pump(60);
+  }
 }

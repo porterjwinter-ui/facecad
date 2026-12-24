@@ -60,6 +60,7 @@ signals:
   void editSketch(fc::FeatureId id);
   void editStep(fc::FeatureId id);       // a part or a fit, double-clicked
   void partPicked(fc::FeatureId id);     // a part's row, clicked
+  void fitPicked(fc::FeatureId id);      // a fit's row, clicked
   void bodyPicked(fc::FeatureId id);
   void message(QString text);
   void resized();          // rows came or went, or something was folded

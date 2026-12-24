@@ -25,6 +25,7 @@
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
 #include <QQuickImageProvider>
+#include <QSurfaceFormat>
 #include <QQuickItem>
 #include <QQuickWindow>
 
@@ -154,6 +155,9 @@ QString keepPixmap(const QString& key, const QPixmap& pixmap) {
 }  // namespace qml
 
 QmlCard::QmlCard(const QString& file, QWidget* parent) : QQuickWidget(qml::engine(), parent) {
+  QSurfaceFormat smooth = format();
+  smooth.setSamples(4);
+  setFormat(smooth);
   // See-through outside its sheet, over the canvas (which is OpenGL too).
   setAttribute(Qt::WA_AlwaysStackOnTop, true);
   setAttribute(Qt::WA_TranslucentBackground, true);

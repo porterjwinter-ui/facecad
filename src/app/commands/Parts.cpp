@@ -105,9 +105,15 @@ bool sideOf(BuildCtx& c, const char* row, const fc::Document::FitInfo* was, fc::
   return false;
 }
 
-std::function<bool(const Args&)> limited(std::initializer_list<int> motions) {
+// A limit's row shows while its list says that end is limited (1: the least,
+// 2: the most, 3: both) and the motion is one of `motions`.
+std::function<bool(const Args&)> limited(const char* list, std::initializer_list<int> motions, bool most) {
   std::vector<int> m(motions);
-  return [m](const Args& a) { return a.flag("limits") && std::find(m.begin(), m.end(), a.choice("motion")) != m.end(); };
+  const QString id = QString::fromLatin1(list);
+  return [m, id, most](const Args& a) {
+    const int which = a.choice(id);
+    return (which == 3 || which == (most ? 2 : 1)) && std::find(m.begin(), m.end(), a.choice("motion")) != m.end();
+  };
 }
 
 }  // namespace
@@ -154,13 +160,16 @@ void registerPartsCommands() {
        shown(pos("offset", "Offset", 0)),
        shown(ang("angle", "Angle", 0)),
        shown(yesno("flip", "Flip", true)),
-       shown(when(yesno("limits", "Limits", false), choiceIs("motion", {1, 2, 3}))),
-       shown(when(ang("tmin", "Min", 0), limited({2, 3}))),
-       shown(when(ang("tmax", "Max", 90), limited({2, 3}))),
-       shown(when(pos("smin", "Min", 0), limited({1}))),
-       shown(when(pos("smax", "Max", 10), limited({1}))),
-       shown(when(pos("smin2", "Slide min", 0), limited({3}))),
-       shown(when(pos("smax2", "Slide max", 10), limited({3})))},
+       // Limits: none, a least, a most, or both -- each freedom its own. A
+       // fit that both turns and slides has a second list, for the slide.
+       shown(when(choice("lim", "Limits", {"Off", "Min", "Max", "Min Max"}, "Off"), choiceIs("motion", {1, 2, 3}))),
+       shown(when(ang("tmin", "Min", 0), limited("lim", {2, 3}, false))),
+       shown(when(ang("tmax", "Max", 90), limited("lim", {2, 3}, true))),
+       shown(when(pos("smin", "Min", 0), limited("lim", {1}, false))),
+       shown(when(pos("smax", "Max", 10), limited("lim", {1}, true))),
+       shown(when(choice("lim2", "Slide limits", {"Off", "Min", "Max", "Min Max"}, "Off"), choiceIs("motion", {3}))),
+       shown(when(pos("smin2", "Slide min", 0), limited("lim2", {3}, false))),
+       shown(when(pos("smax2", "Slide max", 10), limited("lim2", {3}, true)))},
       [](BuildCtx& c) {
         // The fit as it is, when one is being changed.
         std::vector<fc::Document::FitInfo> all;
@@ -177,13 +186,14 @@ void registerPartsCommands() {
         const Motion motion = Motion(std::clamp(c.args.choice("motion"), 0, 3));
         const bool turns = motion == Motion::Turn || motion == Motion::Both;
         // The limits, each pair in the unit of what it limits.
-        struct Limit { bool on = false; double min = 0, max = 0; } limit[2];
-        if (c.args.flag("limits") && motion != Motion::Fixed) {
-          limit[0] = turns ? Limit{true, c.args.number("tmin"), c.args.number("tmax")}
-                           : Limit{true, c.args.number("smin"), c.args.number("smax")};
-          if (motion == Motion::Both) limit[1] = Limit{true, c.args.number("smin2"), c.args.number("smax2")};
+        struct Limit { bool hasMin = false, hasMax = false; double min = 0, max = 0; } limit[2];
+        if (motion != Motion::Fixed) {
+          const int first = c.args.choice("lim"), second = motion == Motion::Both ? c.args.choice("lim2") : 0;
+          limit[0] = turns ? Limit{first == 1 || first == 3, first == 2 || first == 3, c.args.number("tmin"), c.args.number("tmax")}
+                           : Limit{first == 1 || first == 3, first == 2 || first == 3, c.args.number("smin"), c.args.number("smax")};
+          limit[1] = Limit{second == 1 || second == 3, second == 2 || second == 3, c.args.number("smin2"), c.args.number("smax2")};
           for (const Limit& l : limit)
-            if (l.on && l.min > l.max) { c.why = "Min over Max"; return false; }
+            if (l.hasMin && l.hasMax && l.min > l.max) { c.why = "Min over Max"; return false; }
         }
         const fc::FeatureId made = c.doc.addFit(a, onA, b, onB, motion, c.args.flag("flip"), c.args.number("offset"),
                                                 c.args.number("angle"));
@@ -194,11 +204,8 @@ void registerPartsCommands() {
         static const char* const kMin[2] = {"min", "min2"};
         static const char* const kMax[2] = {"max", "max2"};
         for (int k = 0; k < 2; ++k) {
-          if (!limit[k].on) continue;
-          setParam(*f, kHasMin[k], 1);
-          setParam(*f, kHasMax[k], 1);
-          setParam(*f, kMin[k], limit[k].min);
-          setParam(*f, kMax[k], limit[k].max);
+          if (limit[k].hasMin) { setParam(*f, kHasMin[k], 1); setParam(*f, kMin[k], limit[k].min); }
+          if (limit[k].hasMax) { setParam(*f, kHasMax[k], 1); setParam(*f, kMax[k], limit[k].max); }
         }
         // Where it has been moved to stays, where the number still means
         // what it meant: a turn is a turn, a slide a slide.

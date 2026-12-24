@@ -53,7 +53,8 @@ jobs:
 
   macos:
     name: macOS
-    runs-on: macos-14
+    # (Not 26: Qt draws no OpenGL there without a graphics card, which these have not.)
+    runs-on: macos-15
     defaults:
       run:
         shell: bash -el {0}
@@ -69,6 +70,21 @@ jobs:
           micromamba run -n facecad cmake --build build
       - name: Test
         run: micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
+      # The window itself, which the tests do not open. Look at the pictures when
+      # icons or the canvas change.
+      - name: Pictures
+        run: |
+          app=build/src/app/facecad.app/Contents/MacOS/facecad
+          $app --shot pictures/new --only new
+          open build/src/app/facecad.app
+          sleep 15
+          screencapture -x pictures/opened.png
+          pgrep facecad
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-pictures
+          path: pictures
 
   windows:
     name: Windows (MSYS2 CLANG64)

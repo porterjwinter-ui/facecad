@@ -7,6 +7,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Static kernel libs get linked into the Python extension module, which is
 # shared, so everything must be position-independent.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# Programs find the libraries built beside them relative to themselves, so
+# the project folder can be moved without breaking them.
+set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
@@ -127,6 +130,10 @@ if(FACECAD_BUILD_APP)
     set(CMAKE_INSTALL_RPATH "${LOCAL_PREFIX}/lib64;/usr/lib64")
   endif()
   if(Qt6_FOUND)
+    # Speech to text (third_party/whisper): inside the program, on the
+    # processor, with nothing to install.
+    enable_language(C)
+    add_subdirectory(third_party/whisper EXCLUDE_FROM_ALL)
     add_subdirectory(src/app)
   else()
     message(WARNING "Qt6 not found - building kernel only")

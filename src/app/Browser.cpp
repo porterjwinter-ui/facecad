@@ -364,6 +364,7 @@ void Browser::onClicked(QTreeWidgetItem* it, int column) {
   if (column == 1) { toggle(it); return; }
   if (it->data(0, kType).toInt() == Body) emit bodyPicked(fc::FeatureId(it->data(0, kId).toULongLong()));
   else if (it->data(0, kType).toInt() == Part) emit partPicked(fc::FeatureId(it->data(0, kId).toULongLong()));
+  else if (it->data(0, kType).toInt() == Fit) emit fitPicked(fc::FeatureId(it->data(0, kId).toULongLong()));
 }
 
 QStringList Browser::folders() const {

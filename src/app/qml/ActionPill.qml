@@ -7,6 +7,7 @@ Card {
     property var actions: []        // [{ text, icon, first, tip }]
     property string note: ""
     signal triggered(int index)
+    signal pointed(int index)      // -1: at none
 
     sheetWidth: col.implicitWidth + 12
     sheetHeight: col.implicitHeight + 12
@@ -52,6 +53,7 @@ Card {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onContainsMouseChanged: root.pointed(containsMouse ? cell.index : -1)
                         onClicked: root.triggered(cell.index)
                     }
                 }

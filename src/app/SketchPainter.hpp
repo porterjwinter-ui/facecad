@@ -92,6 +92,8 @@ public:
     bool preview = false;
     bool triad = false;
     bool originLit = false;        // the origin was drawn lit: under the cursor, or picked
+    int  blamed = 0;               // constraints drawn as being in the way
+    int  hints = 0;                // constraints shown beside the cursor before the click
     int  guidesSettled = 0;        // guide lines drawn in ink, as fully constrained
   };
   const Stats& stats() const { return myStats; }

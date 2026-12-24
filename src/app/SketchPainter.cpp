@@ -526,12 +526,16 @@ void SketchPainter::paintActive(QPainter& p, const Scene& sc) {
       p.setPen(QPen(withAlpha(QColor(theme::kAccentHi), 70), 7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
       p.drawPath(pathOf(pts, false));
     }
-    if (ss.constraintTouches(e.id)) {
+    bool offered = false;            // a click is about to tie the new curve to this one
+    for (const auto& h : ss.hints()) if (h.with == e.id) offered = true;
+    if (offered || ss.constraintTouches(e.id)) {
       // What the selected constraint (or the one pointed at in the list of
       // a stack) holds: a wide band in the constraint colour behind it.
       p.setPen(QPen(withAlpha(QColor(theme::kConstrain), 120), 8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
       p.drawPath(pathOf(pts, false));
     }
+    // Nothing for the constraint in hand: there, but out of the way.
+    if (!ss.pickable(e.id)) c = withAlpha(c, 70);
     QPen pen(c, w, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     if (e.construction) pen.setStyle(Qt::DashLine);
     if (e.centerline) { pen.setStyle(Qt::DashDotLine); pen.setColor(QColor("#e0b44f")); }
@@ -709,6 +713,20 @@ void SketchPainter::paintActive(QPainter& p, const Scene& sc) {
   }
 }
 
+// A constraint's icon -- the one on the button that makes it -- in one colour.
+static void constraintIcon(QPainter& p, const QString& icon, const QPointF& at, int size, const QColor& ink) {
+  QPixmap pm(size * 2, size * 2);
+  pm.setDevicePixelRatio(2);
+  pm.fill(Qt::transparent);
+  {
+    QPainter t(&pm);
+    icons::paintGlyph(t, icon, QRect(0, 0, size, size));
+    t.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    t.fillRect(QRect(0, 0, size, size), ink);
+  }
+  p.drawPixmap(QPointF(at.x() - size / 2.0, at.y() - size / 2.0), pm);
+}
+
 void SketchPainter::paintGlyphs(QPainter& p, const Scene& sc, const Map& m) {
   const SketchSession& ss = *sc.session;
   const auto list = ss.constraintGlyphs();
@@ -728,7 +746,11 @@ void SketchPainter::paintGlyphs(QPainter& p, const Scene& sc, const Map& m) {
     for (const auto& other : list)
       if (other.id == ss.selectedConstraint() &&
           std::find(here.begin(), here.end(), other.id) != here.end()) { gl = other; picked = true; }
-    const bool several = here.size() > 1 && !picked;
+    // In the way of the one that was just refused: filled, whatever else is here.
+    bool wrong = false;
+    for (const auto& other : list)
+      if (ss.blamed(other.id) && std::find(here.begin(), here.end(), other.id) != here.end()) { gl = other; wrong = true; }
+    const bool several = here.size() > 1 && !picked && !wrong;
     if (several) {
       // The sheet behind.
       p.setPen(QPen(QColor(theme::kConstrain), 1.2));
@@ -738,12 +760,13 @@ void SketchPainter::paintGlyphs(QPainter& p, const Scene& sc, const Map& m) {
     // Big enough to read and to hit: twenty pixels across.
     // (A join on its own -- there is one at every corner -- is drawn smaller,
     // so a rectangle is not buried under four of them.)
-    const bool quiet = !several && !picked && ConstraintType(gl.type) == ConstraintType::Coincident;
+    const bool quiet = !several && !picked && !wrong && ConstraintType(gl.type) == ConstraintType::Coincident;
     const double half = quiet ? 7 : 10;
     const QRectF box(at.x() - half, at.y() - half, 2 * half, 2 * half);
     p.setPen(QPen(picked ? QColor(theme::dark() ? "#ffd166" : "#c2410c") : QColor(theme::kConstrain), picked ? 2 : 1.2));
-    p.setBrush(QColor(theme::kSurface));
+    p.setBrush(QColor(wrong ? theme::kError : theme::kSurface));
     p.drawRoundedRect(box, 5, 5);
+    if (wrong) myStats.blamed++;
     if (picked) {
       // Selected: a red x at its corner takes the constraint away.
       const QPointF c = at + QPointF(SketchSession::kDeleteBadgeDx, SketchSession::kDeleteBadgeDy);
@@ -754,7 +777,8 @@ void SketchPainter::paintGlyphs(QPainter& p, const Scene& sc, const Map& m) {
       p.drawLine(c + QPointF(-3.5, -3.5), c + QPointF(3.5, 3.5));
       p.drawLine(c + QPointF(-3.5, 3.5), c + QPointF(3.5, -3.5));
     }
-    const QColor ink = picked ? QColor(theme::dark() ? "#ffd166" : "#c2410c") : QColor(theme::kConstrain);
+    const QColor ink = wrong ? QColor(theme::kSurface)
+                     : picked ? QColor(theme::dark() ? "#ffd166" : "#c2410c") : QColor(theme::kConstrain);
     p.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::RoundCap));
     p.setBrush(Qt::NoBrush);
     const double h = 5.6;
@@ -769,17 +793,7 @@ void SketchPainter::paintGlyphs(QPainter& p, const Scene& sc, const Map& m) {
       p.drawText(box, Qt::AlignCenter, QString::number(here.size()));
     } else if (!icon.isEmpty() && icons::has(icon)) {
       // The button's own icon, in the marker's colour rather than ink.
-      const int is = quiet ? 10 : 16;
-      QPixmap pm(is * 2, is * 2);
-      pm.setDevicePixelRatio(2);
-      pm.fill(Qt::transparent);
-      {
-        QPainter t(&pm);
-        icons::paintGlyph(t, icon, QRect(0, 0, is, is));
-        t.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        t.fillRect(QRect(0, 0, is, is), ink);
-      }
-      p.drawPixmap(QPointF(x - is / 2.0, y - is / 2.0), pm);
+      constraintIcon(p, icon, at, quiet ? 10 : 16, ink);
     } else if (ConstraintType(gl.type) == ConstraintType::Curvature) {
       // One curve carrying on into another: a smooth S.
       QPainterPath sw;
@@ -984,10 +998,12 @@ void SketchPainter::paintDimensions(QPainter& p, const Scene& sc, const Map& m) 
     const QRectF box(textAt.x() - w / 2, textAt.y() - h / 2, w, h);
     p.setPen(QPen(sel ? QColor(theme::dark() ? "#ffd166" : "#c2410c") : hov ? QColor(theme::kAccentHi)
                       : withAlpha(col, 90), hov || sel ? 1.4 : 1));
-    p.setBrush(QColor(theme::kSurface));
+    const bool wrong = ss.blamed(c.id);
+    p.setBrush(QColor(wrong ? theme::kError : theme::kSurface));
     p.drawRoundedRect(box, h / 2, h / 2);
     p.setPen(c.expression.empty() ? QColor(theme::kText) : theme::sketchProjected());
     if (sel) p.setPen(QColor(theme::dark() ? "#ffd166" : "#c2410c"));
+    if (wrong) { p.setPen(QColor(theme::kSurface)); myStats.blamed++; }
     p.drawText(box, Qt::AlignCenter, text);
     myDimBoxes.push_back({c.id, box});
     myStats.dimensions++;
@@ -1045,6 +1061,22 @@ void SketchPainter::paintPreview(QPainter& p, const Scene& sc, const Map& m) {
   p.setPen(QPen(QColor(theme::kSurface), 1));
   p.setBrush(c);
   for (const auto& q : ss.toolPoints()) p.drawEllipse(m.at(q.first, q.second), 3.5, 3.5);
+
+  // What the click is about to add, above the cursor, in the icons of the
+  // buttons that make them.
+  if (sc.cursorInside) {
+    QPointF at = sc.cursor + QPointF(26, -20);
+    for (const auto& h : ss.hints()) {
+      const QString icon = constraintIconName(h.type);
+      if (icon.isEmpty() || !icons::has(icon)) continue;
+      p.setPen(QPen(QColor(theme::kConstrain), 1.2));
+      p.setBrush(QColor(theme::kSurface));
+      p.drawRoundedRect(QRectF(at.x() - 10, at.y() - 10, 20, 20), 5, 5);
+      constraintIcon(p, icon, at, 16, QColor(theme::kConstrain));
+      at.rx() += 24;
+      myStats.hints++;
+    }
+  }
 
   // A live readout by the cursor: the size of what is about to be made.
   QString readout;

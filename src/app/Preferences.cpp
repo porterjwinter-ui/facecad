@@ -9,6 +9,10 @@ Preferences& prefs() {
   return p;
 }
 
+bool Preferences::backgroundBuildDefault() {
+  return qEnvironmentVariableIntValue("FACECAD_BUILD_ALWAYS_THREADED") == 1;
+}
+
 QString Preferences::path() {
   const QString env = qEnvironmentVariable("FACECAD_PREFS");
   if (!env.isEmpty()) return env;
@@ -45,7 +49,9 @@ void Preferences::load() {
   darkMode        = s.value("graphics/darkMode", d.darkMode).toBool();
   resultWhileSketching = s.value("view/resultWhileSketching", d.resultWhileSketching).toBool();
   laterStepsFaint = s.value("view/laterStepsFaint", d.laterStepsFaint).toBool();
-  backgroundBuild = s.value("build/background", d.backgroundBuild).toBool();
+  // (A new key: under the old one it was on unless switched off, and what
+  // was saved there is not a choice anyone made.)
+  backgroundBuild = s.value("build/backgroundOn", d.backgroundBuild).toBool();
   navPreset      = std::clamp(s.value("navigation/preset", d.navPreset).toInt(), 0, int(Blender));
   invertZoom      = s.value("navigation/invertZoom", d.invertZoom).toBool();
   zoomToCursor    = s.value("navigation/zoomToCursor", d.zoomToCursor).toBool();
@@ -88,7 +94,7 @@ void Preferences::save() const {
   s.setValue("graphics/darkMode", darkMode);
   s.setValue("view/resultWhileSketching", resultWhileSketching);
   s.setValue("view/laterStepsFaint", laterStepsFaint);
-  s.setValue("build/background", backgroundBuild);
+  s.setValue("build/backgroundOn", backgroundBuild);
   s.setValue("navigation/preset", navPreset);
   s.setValue("navigation/moveIncrement", moveIncrement);
   s.setValue("navigation/angleIncrement", angleIncrement);

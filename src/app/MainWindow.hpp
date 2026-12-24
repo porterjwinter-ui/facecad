@@ -18,6 +18,7 @@
 #include "Measure.hpp"
 
 #include <QImage>
+#include <QLockFile>
 #include <QMainWindow>
 #include <QStringList>
 #include <TopoDS_Shape.hxx>
@@ -47,8 +48,11 @@ class SketchSession;
 class Timeline;
 class Toolbar;
 class Viewport;
+namespace plugins { struct Plugin; }
 struct Preferences;
 enum class SketchTool;
+
+namespace ai { class Panel; class Tools; class McpServer; }
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -105,7 +109,13 @@ public:
   // asCopy: the file's design becomes a new, unnamed one (Recover Autosave,
   // New Design from File).
   bool openFile(const QString& path, bool asCopy = false);
+  // The design as a folder (Project.hpp): saveDesign() makes one of that name,
+  // save() writes the one it has. saveFile() writes just the file.
   bool saveFile(const QString& path);
+  bool save();
+  bool saveDesign(const QString& chosen);
+  // Runs a plugin on the design: its form, the program, and the result as one undoable step.
+  void runPlugin(const plugins::Plugin& p);
 
   bool saveAs();
   // Whether the design differs from what was last saved or opened, and the
@@ -169,7 +179,7 @@ public:
   QString meshFacts(fc::FeatureId body) const;
   bool insertDrawing(const QString& path);
   bool insertCanvas(const struct CanvasSpec* given = nullptr);
-  bool editCanvas(fc::FeatureId id);
+  bool editCanvas(fc::FeatureId id, bool calibrate = false);
   // Autosave: a copy of the design beside the user's files, on a timer.
   QString autosavePath() const;
   bool    autosaveNow();
@@ -237,6 +247,16 @@ public:
   class StepCard*      stepCard() const { return myStep; }
   class CommandSearch* commandSearch() const { return mySearch; }
   class FreeCard*      freeCard() const { return myFree; }
+  class GuardCard*     constraintCard() const { return myConCard; }
+  class Radial*        radial() const { return myRadial; }
+  // The AI (ai/): the column it is talked to in, and what it can do here.
+  class ai::Panel*     aiPanel() const { return myAiPanel; }
+  class ai::Tools*     aiTools() const { return myAiTools; }
+  class ai::McpServer* aiServer() const { return myAiServer; }
+  void                 showAi(bool on);
+  // The folder of the design, or the one kept for it until it is saved. It may
+  // not be there yet.
+  QString              workFolder();
   // The card of a timeline step, as pointing at it brings up.
   void showStepCard(fc::FeatureId id);
   // The sizes of the one face or edge that is selected, shown on it and
@@ -368,6 +388,36 @@ public:
   bool insertPart(const QString& path = QString());
   // Everything above, from the design as it stands.
   void updateFits(bool clashes = true);
+  //  * what a fit lets its part do, drawn at its reference (Viewport's
+  //    MotionMark): for the fit in the Fit card as it is previewed, for one
+  //    whose chip or step is pointed at, for the one that is selected, for
+  //    the one a part is being dragged by. motionFit() is that fit, 0: none.
+  fc::FeatureId motionFit() const { return myMotionFit; }
+  //  * a fit SELECTED -- its chip pressed, its row in the tree clicked, a part
+  //    dragged by it: its limits are then on the model, a "Min" and a "Max"
+  //    chip at the ends of its arrow, each typed ("off" takes one away); and
+  //    a pill by its number puts a limit where the part stands now.
+  fc::FeatureId selectedFit() const { return myFitSelected; }
+  void selectFit(fc::FeatureId id);
+  void hoverFit(fc::FeatureId id);
+  class SizeChip* limitChip(int which, bool most) const { return myLimitChips[which ? 1 : 0][most ? 1 : 0]; }
+  class ActionPill* fitPill() const { return myFitPill; }
+  // One end of one freedom's range, set or taken away: one step for Undo.
+  bool setFitLimit(fc::FeatureId fit, int which, bool most, bool on, double value);
+  bool applyFitLimit(int which, bool most, const QString& text);    // as typed on its chip
+  // "Set min" / "Set max": that end of every freedom of the selected fit, put
+  // where the part stands now. "Free": no limits.
+  bool setFitLimitHere(bool most);
+  bool freeFit();
+  //  * a part dragged with the mouse along what its fit allows, and no other
+  //    way (Viewport::setPartDragger gives these the press and the moves).
+  bool beginPartDrag(fc::FeatureId body, const gp_Pnt& grab, const QPointF& press, const QPointF& now);
+  void movePartDrag(const QPointF& now);
+  void endPartDrag(const QPointF& now);
+  //  * the motion played once when a moving kind is chosen in the Fit card.
+  //  Not in the tests or with FACECAD_NO_MOTION_PLAY set, unless forced.
+  bool playFitMotion(bool force = false);
+  bool motionPlaying() const;
 
   // --- Views.cpp --------------------------------------------------------------
   // Two ways of seeing the rest of the design from where the work is. Both
@@ -394,8 +444,8 @@ public:
 
   // --- building in the background (Build.hpp) ---------------------------------
   // A rebuild expected to be slow runs on a worker thread while the window
-  // stays alive. On unless switched off (Settings > Background Build, kept
-  // in Preferences).
+  // stays alive. Off unless switched on (Settings > Background Build, kept
+  // in Preferences): it is not yet proven.
   class BuildRunner* buildRunner() const { return myBuild; }
   void setBackgroundBuild(bool on);
 
@@ -482,6 +532,12 @@ private:
   QString         stripSheet() const;
   QString         designName() const;
   void            renameDesign();
+  QString         placeOf(const QString& name) const;
+  bool            taken(const QString& chosen) const;
+  QString         pickDesign(const QString& title);
+  QString         draftsFolder() const;
+  void            gatherDraft();
+  void            freshDraft();
   static void     liftCard(QWidget* card);
   QLabel*         myBand = nullptr;     // "Sketching ..." across the top
   Toolbar*        myModelBar = nullptr;
@@ -499,10 +555,14 @@ private:
   QMenu*          mySettingsMenu = nullptr;
   QMenu*          myPrefMenu = nullptr;
   QMenu*          mySelectMenu = nullptr;
+  QMenu*          myPluginMenu = nullptr;   // re-read from the plugins folders each time it opens
   QLabel*         myStatus = nullptr;
   QLabel*         myHover = nullptr;
   QLabel*         myChip = nullptr;
   QString         myPath;
+  QString         myDraft;                  // left to be brought into the design's folder
+  std::unique_ptr<QLockFile> myDraftLock;
+  int             myDraftNumber = 0;
   std::vector<QAction*> myActions;
   std::vector<std::pair<SketchTool, QAction*>> myToolActions;
   QAction*        myConstructionAct = nullptr;
@@ -550,6 +610,16 @@ private:
   class StepCard*      myStep = nullptr;
   class CommandSearch* mySearch = nullptr;
   class FreeCard*      myFree = nullptr;
+  class GuardCard*     myConCard = nullptr;   // the constraints on what is selected in the sketch
+  std::vector<fc::sketch::ConstraintId> myConRows;
+  class Radial*        myRadial = nullptr;    // the constraints, round the cursor
+  QAction*             myRadialAct = nullptr;
+  class ai::Tools*     myAiTools = nullptr;
+  class ai::McpServer* myAiServer = nullptr;
+  class ai::Panel*     myAiPanel = nullptr;
+  void openRadial();
+  QList<QAction*>      myReplaceActs;         // "Replace d3": for a constraint that was refused
+  std::vector<fc::sketch::ConstraintId> myReplaceFor;
   QAction*        myMoreAct = nullptr;        // "More" on the selection's tools
   QTimer*         myStepTimer = nullptr;
   fc::FeatureId   myStepWanted = 0;
@@ -642,6 +712,17 @@ private:
   // A face, edge or corner of `body` where its part stands (itself, when the
   // design is shown as modelled or its part has not moved).
   TopoDS_Shape placedCell(const fc::Body& body, const TopoDS_Shape& cell) const;
+  fc::FeatureId   myMotionFit = 0, myFitSelected = 0, myFitHover = 0;
+  class SizeChip* myLimitChips[2][2] = {{nullptr, nullptr}, {nullptr, nullptr}};
+  class ActionPill* myFitPill = nullptr;
+  int             myCardMotion = -1;        // the Motion the Fit card last showed; -1: no card
+  bool            myPlayWaiting = false;    // a moving kind was chosen: played once its preview is good
+  QTimer*         myPlayTimer = nullptr;
+  void updateMotion();
+  void buildFitMotion();
+  void placeFitLimits();
+  void onFitCard();
+  fc::FeatureId cardFit() const;            // the fit the open card is making or changing; 0: none
   // views (Views.cpp)
   QFrame*         myLaterPill = nullptr;
   QLabel*         myLaterText = nullptr;
@@ -661,6 +742,7 @@ private:
   // does not build, or cannot be asked for now.
   bool builtToEnd(fc::Body& out);
   void rebuildRecentMenu();
+  void rebuildPluginMenu();
   void syncFromDocument();     // home view and units after a load or new
   // building in the background (Build.hpp)
   class BuildRunner* myBuild = nullptr;

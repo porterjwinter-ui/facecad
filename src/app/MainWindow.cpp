@@ -8,9 +8,14 @@
 #include "Measure.hpp"
 #include "Names.hpp"
 #include "ParametersDialog.hpp"
+#include "PluginDialog.hpp"
+#include "Plugins.hpp"
 #include "Materials.hpp"
 #include "AppearancePanel.hpp"
 #include "Assist.hpp"
+#include "Project.hpp"
+#include "Radial.hpp"
+#include "ai/Panel.hpp"
 #include "CanvasDialog.hpp"
 #include "SvgImport.hpp"
 #include "ShortcutsDialog.hpp"
@@ -61,12 +66,17 @@
 #include <QMessageBox>
 #include <QTimer>
 #include <QStandardPaths>
+#include <QDesktopServices>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <QUrl>
 #include <QDir>
 #include <QDateTime>
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QFileDialog>
+#include <QLockFile>
 #include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -375,7 +385,24 @@ MainWindow::MainWindow() {
       QTimer::singleShot(0, this, [this] { build::whenIdle(this, [this] { chooseSpace(); }); });
   });
 
-  col->addWidget(myViewport, 1);
+  // The canvas, and the AI's column beside it when that is open.
+  auto* across = new QHBoxLayout;
+  across->setContentsMargins(0, 0, 0, 0);
+  across->setSpacing(0);
+  across->addWidget(myViewport, 1);
+  myAiTools = new ai::Tools(*this);
+  myAiServer = new ai::McpServer(*myAiTools, this);
+  myAiPanel = new ai::Panel(*myAiTools, *myAiServer, [this](bool make) {
+    const QString f = workFolder();
+    if (make) project::prepare(f);
+    return f;
+  }, centre);
+  myAiPanel->hide();
+  connect(myAiPanel, &ai::Panel::closed, this, [this] { showAi(false); });
+  connect(myAiPanel, &ai::Panel::rested, this, [this] { gatherDraft(); });
+  QTimer::singleShot(0, myAiPanel, [this] { if (myPath.isEmpty() && !myAiPanel->busy()) myAiPanel->opened(); });
+  across->addWidget(myAiPanel, 0);
+  col->addLayout(across, 1);
   myBrowser = new Browser(myDoc, myViewport, myViewport);
   connect(myBrowser, &Browser::resized, this, [this] { placeFloating(); });
   connect(myBrowser, &Browser::renamed, this, [this] { myTimeline->refresh(); myViewport->update(); });
@@ -405,11 +432,14 @@ MainWindow::MainWindow() {
   myStep = new StepCard(myViewport);
   mySearch = new CommandSearch(myViewport);
   myFree = new FreeCard(myViewport);
+  myConCard = new GuardCard(myViewport, "Constraints", 210, [] { return theme::kText; });
+  myRadial = new Radial(myViewport);
   myDone = new ActionPill(myViewport);
   liftCard(myDone);
   for (QWidget* card : {static_cast<QWidget*>(mySelPill), static_cast<QWidget*>(myConPill),
                         static_cast<QWidget*>(myStep),
-                        static_cast<QWidget*>(mySearch), static_cast<QWidget*>(myFree)})
+                        static_cast<QWidget*>(mySearch), static_cast<QWidget*>(myFree),
+                        static_cast<QWidget*>(myConCard)})
     liftCard(card);
 
   myTimeline = new Timeline(myDoc, centre);
@@ -1006,6 +1036,33 @@ MainWindow::MainWindow() {
     myViewport->update();
   });
   connect(myFree, &FreeCard::resized, this, [this] { placeFloating(); });
+  // A constraint in the list lights what it holds; a click picks it, as a
+  // click on its marker does; the x takes it away.
+  connect(myConCard, &GuardCard::pointedAt, this, [this](int row) {
+    if (!mySketch->active()) return;
+    mySketch->showConstraint(row >= 0 && row < int(myConRows.size()) ? myConRows[std::size_t(row)] : 0);
+    myViewport->update();
+  });
+  connect(myConCard, &GuardCard::picked, this, [this](int row) {
+    if (!mySketch->active() || row < 0 || row >= int(myConRows.size())) return;
+    const auto id = myConRows[std::size_t(row)];
+    mySketch->showConstraint(0);
+    mySketch->clearSelection();
+    mySketch->selectConstraint(id);
+    myViewport->setFocus();
+    myViewport->update();
+  });
+  connect(myConCard, &GuardCard::removed, this, [this](int row) {
+    if (!mySketch->active() || row < 0 || row >= int(myConRows.size())) return;
+    mySketch->deleteConstraint(myConRows[std::size_t(row)]);
+    myViewport->setFocus();
+    myViewport->update();
+  });
+  connect(myConPill, &ActionPill::pointedAt, this, [this](int i) {
+    if (!mySketch->active() || !mySketch->conflict().on()) return;
+    mySketch->showConstraint(i >= 0 && i < int(myReplaceFor.size()) ? myReplaceFor[std::size_t(i)] : 0);
+    myViewport->update();
+  });
 
   prefs().load();
   setUpBarPages();
@@ -1187,7 +1244,7 @@ bool MainWindow::insertCanvas(const CanvasSpec* given) {
   return true;
 }
 
-bool MainWindow::editCanvas(fc::FeatureId id) {
+bool MainWindow::editCanvas(fc::FeatureId id, bool calibrate) {
   const fc::Feature* f = myDoc.feature(id);
   if (!f || f->kind != fc::FeatureKind::Canvas) return false;
   CanvasSpec spec;
@@ -1198,7 +1255,7 @@ bool MainWindow::editCanvas(fc::FeatureId id) {
   spec.x = f->p("x"); spec.y = f->p("y"); spec.width = f->p("w");
   spec.angleDeg = f->p("angle") * 180 / M_PI;
   spec.opacity = f->p("opacity", 0.5);
-  if (!askCanvas(this, spec, false)) return false;
+  if (!askCanvas(this, spec, false, calibrate)) return false;
   const std::string b64 = spec.png.toBase64().toStdString();
   applyAndRefresh("Edit " + QString::fromStdString(f->name), [&] {
     fc::Feature* g = myDoc.feature(id);
@@ -1809,14 +1866,94 @@ bool MainWindow::confirmDiscard(const QString& title) {
   // not part of the design.
   if (myPanel->running()) myPanel->cancel();
   if (mySketch->active()) finishSketch();
-  return myPath.isEmpty() ? saveAs() : saveFile(myPath);
+  return save();
+}
+
+// A file on its own goes into a folder of its own the first time it is saved.
+bool MainWindow::save() {
+  if (myPath.isEmpty()) return saveAs();
+  const QFileInfo was(myPath);
+  if (project::isOne(was.absolutePath())) return saveFile(myPath);
+  const QString folder = project::folderFor(myPath);
+  const bool there = QFileInfo::exists(folder);
+  if (!project::prepare(folder)) return saveFile(myPath);       // (no folders can be made there)
+  if (!saveFile(folder + "/" + was.completeBaseName() + ".fcad")) {
+    if (!there) { QFile::remove(folder + "/AGENTS.md"); QDir().rmdir(folder); }
+    return false;
+  }
+  QFile::remove(was.absoluteFilePath());
+  prefs().recentFiles.removeAll(was.absoluteFilePath());
+  prefs().save();
+  return true;
 }
 
 bool MainWindow::saveAs() {
   if (myPanel->running() || myDoc.previewing()) { status("Finish the command first"); return false; }
-  const QString p = QFileDialog::getSaveFileName(this, "Save As", myPath.isEmpty() ? designName() + ".fcad" : myPath,
-                                                 kFileFilter, nullptr, QFileDialog::DontUseNativeDialog);
-  return !p.isEmpty() && saveFile(p);
+  QString p = placeOf(designName());
+  for (QString title = "Save As";; title = QFileInfo(project::pathFor(p)).completeBaseName() + " is already there") {
+    p = QFileDialog::getSaveFileName(this, title, p, "facecad design (*.facecad)", nullptr,
+                                     QFileDialog::DontUseNativeDialog | QFileDialog::DontConfirmOverwrite);
+    if (p.isEmpty()) return false;
+    if (!taken(p)) return saveDesign(p);
+  }
+}
+
+// Beside the design on screen, or where the last one was.
+QString MainWindow::placeOf(const QString& name) const {
+  QString in = myPath.isEmpty() ? QString() : QFileInfo(myPath).absolutePath();
+  while (project::isOne(in)) in = QFileInfo(in).absolutePath();
+  return in.isEmpty() ? name : in + "/" + name;
+}
+
+bool MainWindow::taken(const QString& chosen) const {
+  const QString to = project::pathFor(chosen);
+  return QFileInfo::exists(QFileInfo(to).absolutePath()) && QFileInfo(to) != QFileInfo(myPath);
+}
+
+bool MainWindow::saveDesign(const QString& chosen) {
+  const QString to = project::pathFor(chosen), folder = QFileInfo(to).absolutePath();
+  if (!myPath.isEmpty() && QFileInfo(to) == QFileInfo(myPath)) return saveFile(myPath);
+  if (taken(chosen)) { status(QFileInfo(folder).fileName() + " is already there"); return false; }
+  const bool first = myPath.isEmpty();
+  if (!first && myAiPanel->busy()) { status("Wait for the AI to finish"); return false; }
+  const QString from = workFolder();
+  if (!QDir().mkpath(folder)) { status("Could not make " + folder); return false; }
+  if (!saveFile(to)) { QDir().rmdir(folder); return false; }
+  if (first) { myDraft = from; gatherDraft(); return true; }
+  // A copy under another name, with all that belongs to it.
+  if (QFileInfo(from).isDir() && !project::bring(from, folder, true)) status("Saved, but not everything in the folder could be copied");
+  project::prepare(folder);
+  myAiPanel->moved(true);
+  return true;
+}
+
+// What was kept for the design before it had a folder goes into the one it has
+// now: once nobody is at work in it.
+void MainWindow::gatherDraft() {
+  if (myDraft.isEmpty() || myAiPanel->busy()) return;
+  const QString from = std::exchange(myDraft, {});
+  const QString to = workFolder();
+  if (QFileInfo(from).isDir()) {
+    myAiPanel->letGo();
+    if (!project::bring(from, to, false)) status("Not everything could be moved to " + QFileInfo(to).fileName());
+  }
+  project::prepare(to);
+  myAiPanel->moved();
+}
+
+QString MainWindow::pickDesign(const QString& title) {
+  QFileDialog d(this, title, placeOf({}), "facecad design (*.fcad)");
+  d.setOption(QFileDialog::DontUseNativeDialog);
+  d.setFileMode(QFileDialog::ExistingFile);
+  // A design's folder is the design: going into it opens it.
+  QString folder;
+  connect(&d, &QFileDialog::directoryEntered, &d, [&](const QString& in) {
+    if (!project::isOne(in) || project::designIn(in).isEmpty()) return;
+    folder = in;
+    d.reject();
+  });
+  const bool ok = d.exec() == QDialog::Accepted;
+  return !folder.isEmpty() ? folder : ok ? d.selectedFiles().value(0) : QString();
 }
 
 void MainWindow::rebuildRecentMenu() {
@@ -1874,14 +2011,12 @@ void MainWindow::buildModelBar() {
     a = makeAction("New", "Ctrl+N", [this] { newDesign(); }, "Start an empty design");
     a->setIcon(icons::get("appbar-plus", 32));
     a = makeAction("Open", "Ctrl+O", [this] {
-      const QString p = QFileDialog::getOpenFileName(this, "Open", myPath, kFileFilter, nullptr,
-                                                     QFileDialog::DontUseNativeDialog);
+      const QString p = pickDesign("Open");
       if (!p.isEmpty()) openFile(p);
     }, "Open a saved design");
     a->setIcon(icons::get("appbar-file", 32));
     a = makeAction("Save", "Ctrl+S", [this] {
-      if (myPath.isEmpty()) saveAs();
-      else saveFile(myPath);
+      save();
     }, "Save this design");
     a->setIcon(icons::get("appbar-save", 32));
     makeAction("Save As", "Ctrl+Shift+S", [this] { saveAs(); }, "Save this design under a new name");
@@ -1897,9 +2032,11 @@ void MainWindow::buildModelBar() {
       status("Recovered");
     }, "Open a design autosaved before an unexpected exit");
     makeAction("New Design from File", "", [this] {
-      const QString p = QFileDialog::getOpenFileName(this, "New Design from File", myPath, kFileFilter, nullptr,
-                                                     QFileDialog::DontUseNativeDialog);
-      if (!p.isEmpty() && openFile(p, true)) status("New from " + QFileInfo(p).fileName());
+      const QString p = pickDesign("New Design from File");
+      if (p.isEmpty() || !openFile(p, true)) return;
+      freshDraft();
+      myAiPanel->opened();
+      status("New from " + QFileInfo(p).completeBaseName());
     }, "Start a new, unsaved design as a copy of a saved one");
     a = makeAction("Undo", "Ctrl+Z", [this] { doUndo(); });
     a->setIcon(icons::get("appbar-undo", 32));
@@ -2193,7 +2330,19 @@ void MainWindow::buildModelBar() {
     selm->addAction(makeAction("Unisolate", "", [this] { isolateSelection(false); }));
     T->addMenu("Select", "tl-options", selm);
     mySelectMenu = selm;
+    // Plugins: read from the folders each time the menu opens, so one dropped
+    // in while the app is running is there without a restart.
+    myPluginMenu = new QMenu(this);
+    connect(myPluginMenu, &QMenu::aboutToShow, this, [this] { rebuildPluginMenu(); });
+    T->addMenu("Plugins", "tl-options", myPluginMenu);
     if (myPrefMenu) T->addMenu("Preferences", "tl-options", myPrefMenu);
+  }
+  T->beginGroup("AI");
+  {
+    QAction* a = makeAction("AI", "Ctrl+I", [this] { showAi(!myAiPanel->isVisible()); }, "Ask an AI to work on the design");
+    a->setCheckable(true);
+    T->addAction(a);
+    makeAction("Voice", "Ctrl+M", [this] { showAi(true); myAiPanel->talk(); }, "Speak to the AI")->setAutoRepeat(false);
   }
   T->beginGroup("Values");
   T->addAction(makeAction("Parameters", "Ctrl+P", [this] { showParameters(); },
@@ -2586,6 +2735,12 @@ void MainWindow::buildSketchBar() {
   T->addAction(named(tool("Sketch Dimension", "D", SketchTool::Dimension,
                     "Click what to measure, then where to put the number"), "Dimension"));
 
+  // One key for every constraint, at the cursor, in the middle of anything. On
+  // the bar beside Dimension, on every page, so that it is found.
+  myRadialAct = named(makeAction("Constraints", "Q", [this] { openRadial(); }, "All of them, round the cursor"), "Constrain");
+  myRadialAct->setAutoRepeat(false);
+  T->addAction(myRadialAct);
+
   // Constraints act on what is selected: pick two lines, press Parallel.
   T->beginGroup("Constrain", 6);
   auto constraint = [&](const QString& name, SketchTool t, const QString& tip) {
@@ -2687,13 +2842,23 @@ void MainWindow::renameDesign() {
     applyAndRefresh("Design named " + n, [this, n] { myDoc.setProp("title", n.toStdString()); });
     return;
   }
-  // Saved: the design's name IS its file's, so the file is renamed with it.
+  // Saved: the design's name IS its folder's and its file's, so they are
+  // renamed with it.
+  if (myAiPanel->busy()) { status("Wait for the AI to finish"); return; }
+  const QString old = myPath;
+  if (const QString folder = project::folderFor(myPath); QFileInfo(folder).isDir()) {
+    const QString now = QFileInfo(folder).absolutePath() + "/" + n + ".facecad";
+    if (QFileInfo::exists(now)) { status("Could not rename: " + QFileInfo(now).fileName() + " exists"); return; }
+    myAiPanel->letGo();
+    if (!QDir().rename(folder, now)) { status("Could not rename"); return; }
+    if (project::isOne(QFileInfo(myPath).absolutePath())) myPath = now + "/" + QFileInfo(myPath).fileName();
+  }
   const QFileInfo was(myPath);
   const QString to = was.absolutePath() + "/" + n + "." + (was.suffix().isEmpty() ? QString("fcad") : was.suffix());
   if (QFileInfo::exists(to)) { status("Could not rename: " + QFileInfo(to).fileName() + " exists"); return; }
   if (!QFile::rename(myPath, to)) { status("Could not rename"); return; }
-  const QString old = myPath;
   myPath = to;
+  myAiPanel->moved();
   prefs().recentFiles.removeAll(old);
   prefs().addRecent(to);
   // A name given before it was saved would now hide the file's.
@@ -3127,6 +3292,14 @@ void MainWindow::placeFloating() {
     myFree->setGeometry(m, top, myFree->width(), myFree->wantedHeight());
     myFree->raise();
   }
+  if (myConCard && myConCard->isVisibleTo(myViewport)) {
+    // What is on the one selected, under that.
+    const int top = (myFree->isVisibleTo(myViewport)      ? myFree->geometry().bottom() + 1
+                     : myBrowser->isVisibleTo(myViewport) ? myBrowser->geometry().bottom() + 1 : 0) + m;
+    const int h = myConCard->wantedHeight();
+    myConCard->setGeometry(m, std::max(m, std::min(top, bottomFor(m, m + myConCard->width()) - h)), myConCard->width(), h);
+    myConCard->raise();
+  }
   if (myGuardCard && myGuardCard->isVisibleTo(myViewport)) {
     // The guards, in the same place when no sketch is open.
     const int top = myBrowser->isVisibleTo(myViewport) ? myBrowser->geometry().bottom() + 1 + m : m;
@@ -3234,6 +3407,8 @@ void MainWindow::updateAssist() {
   QAction* first = nullptr;
   QString note;
   std::vector<std::pair<std::uint64_t, QString>> loose;
+  std::vector<fc::sketch::ConstraintId> onIt;
+  fc::sketch::EntityId onWhat = 0;
   int dof = 0;
   if (auto* sk = sketching ? mySketch->sketch() : nullptr) {
     using G = fc::sketch::GeomType;
@@ -3323,6 +3498,46 @@ void MainWindow::updateAssist() {
     }
     if (got) { myConU = su / got; myConV = sv / got; } else cons.clear();
 
+    // A constraint was refused: what it would replace, one button for each.
+    // (Any one of them given up is enough, so which is asked.)
+    const auto& clash = mySketch->conflict();
+    if (clash.blame != myReplaceFor) {
+      for (QAction* a : myReplaceActs) a->deleteLater();
+      myReplaceActs.clear();
+      myReplaceFor = clash.blame;
+      for (const auto id : myReplaceFor) {
+        const auto* c = sk->constraint(id);
+        auto* a = new QAction("Replace " + mySketch->constraintKind(id), this);
+        const QString icon = c ? constraintIconName(int(c->type)) : QString();
+        a->setIcon(icons::get(icon.isEmpty() ? QString("Sketch Dimension") : icon, 32));
+        connect(a, &QAction::triggered, this, [this, id] {
+          mySketch->replaceConflict(id);
+          myViewport->setFocus();
+          myViewport->update();
+        });
+        myReplaceActs << a;
+      }
+    }
+    if (clash.on()) {
+      cons = myReplaceActs;
+      first = cons.size() == 1 ? cons.front() : nullptr;
+      note = "In the way";
+      double u = 0, v = 0, su2 = 0, sv2 = 0;
+      int k = 0;
+      auto put = [&](fc::sketch::EntityId id, int part) {
+        if (sk->pointAt(id, part, u, v)) { su2 += u; sv2 += v; ++k; }
+      };
+      for (const auto& pt : clash.points) put(pt.first, pt.second);
+      for (const auto id : clash.curves)
+        if (const auto* e = sk->entity(id)) {
+          if (e->type == G::Line) { put(id, 0); put(id, 1); }
+          else put(id, e->type == G::Point ? 0 : 2);
+        }
+      if (k) { myConU = su2 / k; myConV = sv2 / k; }
+    }
+    // One thing selected: what is on it.
+    if (items.size() == 1 && !clash.on()) onIt = mySketch->constraintsOn(items[0].id, items[0].part), onWhat = items[0].id;
+
     const auto& d = mySketch->diagnosis();
     dof = d.dof;
     if (d.dof > 0)
@@ -3334,14 +3549,25 @@ void MainWindow::updateAssist() {
   myConPill->setVisible(!cons.isEmpty());
   const bool freeWas = myFree->isVisibleTo(myViewport);
   const int freeH = myFree->wantedHeight();
+  const bool cardWas = myConCard->isVisibleTo(myViewport);
+  const int cardH = myConCard->wantedHeight();
   myFree->setRows(dof, loose);
   myFree->setVisible(!loose.empty());
+  myConRows = onIt;
+  {
+    std::vector<GuardCard::Row> rows;
+    for (const auto id : onIt) rows.push_back({mySketch->constraintRow(id, onWhat), true});
+    myConCard->setRows(rows);
+    myConCard->setVisible(!rows.empty());
+    if (rows.empty() && cardWas && sketching) mySketch->showConstraint(0);
+  }
   if (sketching || running) { myStep->hide(); myDone->hide(); }
   updateSizes();
   updatePull();
   updateGaps();
   updateFits(false);
-  if (freeWas != !loose.empty() || freeH != myFree->wantedHeight()) placeFloating();
+  if (freeWas != !loose.empty() || freeH != myFree->wantedHeight() ||
+      cardWas != !onIt.empty() || cardH != myConCard->wantedHeight()) placeFloating();
   else placeAssist();
 }
 
@@ -3517,6 +3743,91 @@ void MainWindow::applyAndRefresh(const QString& label, const std::function<void(
   refreshAll();
 }
 
+void MainWindow::rebuildPluginMenu() {
+  myPluginMenu->clear();
+  QStringList problems;
+  const auto found = plugins::discover(&problems);
+  for (const auto& p : found) {
+    QAction* a = myPluginMenu->addAction(p.name);
+    a->setToolTip(p.description);
+    a->setStatusTip(p.description);
+    connect(a, &QAction::triggered, this, [this, p] { runPlugin(p); });
+  }
+  if (found.empty()) myPluginMenu->addAction("No plugins installed")->setEnabled(false);
+  for (const QString& why : problems) myPluginMenu->addAction("Not loaded: " + why)->setEnabled(false);
+  myPluginMenu->addSeparator();
+  myPluginMenu->addAction("Open Plugins Folder", this, [] {
+    const QStringList dirs = plugins::folders();
+    if (dirs.isEmpty()) return;
+    QDir().mkpath(dirs.back());
+    QDesktopServices::openUrl(QUrl::fromLocalFile(dirs.back()));
+  });
+}
+
+void MainWindow::runPlugin(const plugins::Plugin& p) {
+  // The plugin is handed the design as it is: an open sketch, a command half
+  // done or a rebuild in progress is not that.
+  if (mySketch->active() || myPanel->running() || myDoc.previewing() || build::busy()) {
+    status("Finish what is open first, then run " + p.name);
+    return;
+  }
+  // The values last used, kept in the design, so a plugin run again starts
+  // from where it was left.
+  const std::string key = "plugin:" + p.id.toStdString();
+  QJsonObject saved;
+  if (auto it = myDoc.props().find(key); it != myDoc.props().end())
+    saved = QJsonDocument::fromJson(QByteArray::fromStdString(it->second)).object();
+  QJsonObject values = plugins::startingValues(p, saved);
+  if (!askPluginValues(this, p, values)) return;
+
+  QTemporaryDir tmp;
+  if (!tmp.isValid()) { status("Could not make a folder for " + p.name); return; }
+  const QString path = tmp.filePath("design.fcad");
+  const fc::IoResult w = fc::saveDocument(myDoc, path.toStdString());
+  if (!w.ok) { status("Could not hand the design to " + p.name + ": " + QString::fromStdString(w.error)); return; }
+
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  status("Running " + p.name + "...");
+  QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+  const plugins::RunResult r = plugins::run(p, path, values);
+  QApplication::restoreOverrideCursor();
+  // With the form driven by the self-test there is no one to close a box.
+  auto tell = [&](const QString& text, bool problem) {
+    if (gPluginDialogOverride) status(text.left(300));
+    else if (problem) QMessageBox::warning(this, p.name, text);
+    else QMessageBox::information(this, p.name, text);
+  };
+  if (!r.ok) {
+    tell(r.error, true);
+    status(p.name + " did not change the design");
+    return;
+  }
+  // Read back whole into a document of its own first: a file that does not
+  // read leaves the design exactly as it was.
+  fc::Document loaded;
+  const fc::IoResult l = fc::loadDocument(path.toStdString(), loaded);
+  if (!l.ok) {
+    tell("The design " + p.name + " returned could not be read:\n\n" + QString::fromStdString(l.error), true);
+    status(p.name + " did not change the design");
+    return;
+  }
+  const std::string kept = QJsonDocument(values).toJson(QJsonDocument::Compact).toStdString();
+  // One step: Undo puts back everything the plugin changed.
+  applyAndRefresh(p.name, [&] {
+    myDoc.clear();
+    for (const fc::Feature& f : loaded.features()) myDoc.addFeature(f);
+    myDoc.props() = loaded.props();
+    myDoc.props()[key] = kept;
+    myDoc.setUserParametersForLoad(loaded.userParameters());
+    myDoc.setNextId(loaded.nextId());
+    // The marker at the end: moved anywhere else, transact() would move the
+    // features the plugin added in front of it.
+    myDoc.setMarker(0);
+  });
+  putAwayUsedSketches();
+  if (!r.notes.isEmpty()) tell(r.notes.join("\n\n"), false);
+}
+
 void MainWindow::onSelectionChanged() {
   if (!myPanel->running()) myFreshSelection = myViewport->hasSelection();
   updateAssist();
@@ -3565,11 +3876,14 @@ void MainWindow::onSketchActive(bool on) {
     // only outside.
     QList<QKeySequence> sketchKeys;
     QList<QAction*> tools;
-    for (auto& ta : myToolActions) {
-      ta.second->setEnabled(on);
-      tools << ta.second;
-      if (!ta.second->shortcut().isEmpty()) sketchKeys << ta.second->shortcut();
-    }
+    auto onlyHere = [&](QAction* a) {
+      a->setEnabled(on);
+      tools << a;
+      if (!a->shortcut().isEmpty()) sketchKeys << a->shortcut();
+    };
+    for (auto& ta : myToolActions) onlyHere(ta.second);
+    onlyHere(myRadialAct);
+    if (!on) myRadial->cancel();
     for (QAction* a : actions())
       if (!tools.contains(a) && !a->shortcut().isEmpty() && sketchKeys.contains(a->shortcut())) a->setEnabled(!on);
   }
@@ -3657,6 +3971,63 @@ void MainWindow::armCommand(QAction* a) {
   }
   for (Toolbar* t : {myModelBar, mySurfaceBar, myFormBar}) t->update();
   for (const Space& s : mySpaces) s.bar->update();
+}
+
+QString MainWindow::workFolder() {
+  if (!myDraft.isEmpty()) return myDraft;
+  if (!myPath.isEmpty()) return project::folderFor(myPath);
+  // Not saved yet: a folder kept for it, which goes with it when it is. It is
+  // there the next time as well. Two windows have one each.
+  const QString in = draftsFolder();
+  for (int n = 1; !myDraftLock; ++n) {
+    auto lock = std::make_unique<QLockFile>(QString("%1/%2.lock").arg(in).arg(n));
+    lock->setStaleLockTime(0);
+    if (!lock->tryLock(0) && lock->error() == QLockFile::LockFailedError) continue;
+    myDraftLock = std::move(lock);
+    myDraftNumber = n;
+  }
+  return myDraftNumber == 1 ? in + "/Untitled.facecad" : QString("%1/Untitled %2.facecad").arg(in).arg(myDraftNumber);
+}
+
+QString MainWindow::draftsFolder() const {
+  const QString own = qEnvironmentVariable("FACECAD_PREFS");       // (the tests)
+  const QString in = (own.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                                    : QFileInfo(own).absolutePath()) + "/drafts";
+  QDir().mkpath(in);
+  return in;
+}
+
+// The design that was never saved is given up, and what was kept for it.
+void MainWindow::freshDraft() {
+  if (!myPath.isEmpty() || !myDraft.isEmpty() || myAiPanel->busy()) return;
+  const QString f = workFolder();
+  if (!QFileInfo(f).isDir()) return;
+  myAiPanel->letGo();
+  if (!qEnvironmentVariable("FACECAD_PREFS").isEmpty()) QDir(f).removeRecursively();
+  else if (!QFile::moveToTrash(f)) QDir().rename(f, f.chopped(8) + QDateTime::currentDateTime().toString(" yyyy-MM-dd HHmmss'.facecad'"));
+}
+
+void MainWindow::showAi(bool on) {
+  myAiPanel->setVisible(on);
+  if (QAction* a = action("AI")) a->setChecked(on);
+  if (on) myAiPanel->focusLine(); else myViewport->setFocus();
+}
+
+void MainWindow::openRadial() {
+  if (!mySketch->active()) return;
+  if (myRadial->isVisible()) { myRadial->cancel(); return; }
+  QList<Radial::Item> items;
+  // Always in this order, so each is always in the same direction.
+  for (SketchTool t : {SketchTool::ConHorizVert, SketchTool::ConPerpendicular, SketchTool::ConParallel,
+                       SketchTool::ConEqual, SketchTool::ConTangent, SketchTool::ConConcentric,
+                       SketchTool::ConFix, SketchTool::ConSymmetry, SketchTool::ConCollinear,
+                       SketchTool::ConMidpoint, SketchTool::ConCoincident})
+    for (auto& ta : myToolActions) if (ta.first == t) items << Radial::Item{ta.second, mySketch->constraintSuits(t)};
+  QPoint at = myViewport->mapFromGlobal(QCursor::pos());
+  // (From its button, the cursor is on the bar: in the middle, then.)
+  if (!myViewport->rect().contains(at) || myDock->geometry().contains(at)) at = myViewport->rect().center();
+  const QKeySequence key = myRadialAct->shortcut();
+  myRadial->open(at, items, key.isEmpty() ? 0 : int(key[0].key()));
 }
 
 void MainWindow::startSketch() {
@@ -3795,6 +4166,8 @@ void MainWindow::showFeatureMenu(fc::FeatureId id, const QPoint& globalPos) {
   const QString name = QString::fromStdString(f->name);
   menu.addAction(f->kind == fc::FeatureKind::Sketch ? "Edit Sketch" : "Edit Feature", this,
                  [this, id] { editFeature(id); });
+  if (f->kind == fc::FeatureKind::Canvas)
+    menu.addAction("Calibrate", this, [this, id] { closeAppearance(); editCanvas(id, true); });
   // Grouping: a run of features from here to the one picked next.
   menu.addAction("Rename...", this, [this, id, name] {
     bool ok = false;
@@ -3844,6 +4217,7 @@ void MainWindow::showContextMenu(const QPoint& globalPos) {
     menu.addAction("Finish Sketch", this, [this] { finishSketch(); });
     if (QAction* a = action("Finish with AutoConstrain")) menu.addAction(a);
     menu.addSeparator();
+    menu.addAction(myRadialAct);
     for (const char* n : {"Select", "Line", "2-Point Rectangle", "Center Diameter Circle",
                           "Sketch Dimension", "Trim"})
       if (QAction* a = action(n)) menu.addAction(a);
@@ -3953,6 +4327,8 @@ void MainWindow::newDesign() {
   const std::string units = prefs().defaultUnits.toStdString();
   applyAndRefresh("New design", [this, units] { myDoc.clear(); if (units != "mm") myDoc.setProp("units", units); });
   myPath.clear();
+  freshDraft();
+  myAiPanel->opened();
   myNeverSaved = false;
   mySavedMark = designMark();
   syncFromDocument();
@@ -3961,7 +4337,9 @@ void MainWindow::newDesign() {
   myViewport->setStandardView(0);
 }
 
-bool MainWindow::openFile(const QString& path, bool asCopy) {
+bool MainWindow::openFile(const QString& given, bool asCopy) {
+  const QString path = QFileInfo(given).isDir() ? project::designIn(given) : given;
+  if (path.isEmpty()) { status("No design in " + QFileInfo(QDir::cleanPath(given)).fileName()); return false; }
   if (!confirmDiscard("Open")) return false;
   // Into a document of its own first: the sketch or command that is open is
   // let go only once the file is known to open.
@@ -3982,6 +4360,7 @@ bool MainWindow::openFile(const QString& path, bool asCopy) {
     myPath = path;
     prefs().addRecent(QFileInfo(path).absoluteFilePath());
   }
+  myAiPanel->opened();
   myNeverSaved = asCopy;
   mySavedMark = designMark();
   syncFromDocument();

@@ -193,7 +193,10 @@ public:
   // A still picture of a shape by itself, shaded as the body is, seen from
   // the home corner and fitted: drawn off screen, in a scene of its own.
   // Null when it could not be drawn.
-  QImage picture(const TopoDS_Shape& shape, const QSize& size);
+  // From another side: `eye` the way to the viewer, `up` what is up.
+  // The canvas as it is on the screen.
+  QImage shown();
+  QImage picture(const TopoDS_Shape& shape, const QSize& size, const gp_Dir* eye = nullptr, const gp_Dir* up = nullptr);
   // The way the camera looks, and where on the model the cursor last was.
   gp_Dir viewDirection() const;
   gp_Pnt hoverPoint() const { return myDetectPoint; }
@@ -290,6 +293,41 @@ public:
   TopoDS_Shape asModelled(const TopoDS_Shape& shownCell) const;
   // Where on the MODEL the cursor last was (hoverPoint() is where on screen).
   gp_Pnt hoverPointModelled() const { return myDetectModel; }
+
+  // What a fit lets its part do, drawn on the model at the fit's reference in
+  // screen pixels: a curved double-headed arrow round the axis for a turn, a
+  // straight one along it for a slide, both for both, a small lock for a fit
+  // that is fixed. Where a limit is set the arrow ends exactly there, with a
+  // tick; a dot marks where the part is now. In the accent colour -- the
+  // error colour for a freedom a limit is holding. Everything is in the
+  // canvas's own (shown) coordinates.
+  struct MotionMark {
+    fc::FeatureId fit = 0;
+    int    kind = 0;                       // 0 fixed, 1 slide, 2 turn, 3 both
+    gp_Pnt at;
+    gp_Dir axis {0, 0, 1}, ref {1, 0, 0};  // the axis, and where a turn of nothing points
+    // [0] the turn, radians; [1] the slide, mm.
+    double now[2] = {0, 0}, min[2] = {0, 0}, max[2] = {0, 0};
+    bool   hasMin[2] = {false, false}, hasMax[2] = {false, false}, held[2] = {false, false};
+  };
+  void setMotionMarks(std::vector<MotionMark> marks) { myMotionMarks = std::move(marks); update(); }
+  const std::vector<MotionMark>& motionMarks() const { return myMotionMarks; }
+  // Where on screen a freedom's arrow ends (slot 0 the turn, 1 the slide):
+  // its least end, or its most. False when mark i draws no such arrow.
+  bool motionEnd(std::size_t i, int slot, bool most, QPointF& out) const;
+
+  // Dragging a part along what its fit allows. With no command running, a
+  // left press on a body that then moves is offered to `begin` (the body,
+  // where on it -- as shown -- the press was, and the press and the cursor on
+  // screen): true takes the drag, and every further move goes to `move` and
+  // the release to `end`; false leaves it the selection box it always was.
+  // A press that does not move is a click, as ever; the camera's buttons are
+  // not looked at here at all.
+  using PartBegin = std::function<bool(fc::FeatureId body, const gp_Pnt& grab, const QPointF& press, const QPointF& now)>;
+  void setPartDragger(PartBegin begin, std::function<void(const QPointF&)> move, std::function<void(const QPointF&)> end) {
+    myPartBegin = std::move(begin); myPartMove = std::move(move); myPartEnd = std::move(end);
+  }
+  bool partDragging() const { return myDrag == Drag::Part; }
 
   // --- choosing a plane to sketch on -------------------------------------
   void beginPlanePick();
@@ -439,6 +477,8 @@ protected:
 
 private:
   double dpr() const { return devicePixelRatioF(); }
+  void   scaleToScreen();
+  double myScaledTo = 1;
   void   applyAccepts();
   void   syncSelectionFromContext();
   bool   detect(double x, double y, fc::ElementKey& out, TopoDS_Shape& shape);
@@ -451,6 +491,16 @@ private:
   NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> myShownCell;
   bool   myBasePlaced = false;
   std::vector<Moved> movesNow() const;
+  // What fits allow, drawn over the model; and a part dragged along it.
+  std::vector<MotionMark> myMotionMarks;
+  void   paintMotion(QPainter& p);
+  // A freedom's arrow on screen: the points of it, where it is now, and
+  // whether each end is a limit. False when there is nothing to draw.
+  struct MotionPath { std::vector<QPointF> pts; QPointF now; bool stopLo = false, stopHi = false; };
+  bool   motionPath(const MotionMark& m, int slot, MotionPath& out) const;
+  PartBegin myPartBegin;
+  std::function<void(const QPointF&)> myPartMove, myPartEnd;
+  bool   partDragBegins(const QPointF& now);
   bool   cubeAt(double x, double y);
   // The arrows round the view cube: 1 left, 2 right, 3 up, 4 down, 5 and 6
   // roll one way and the other; 0 none. A click turns the view an eighth.
@@ -547,7 +597,7 @@ private:
   void   paintHandles(QPainter& p);
 
   // Navigation and click tracking.
-  enum class Drag { None, Pan, Orbit, Zoom, MaybeClick, SketchDim, Handle, Box };
+  enum class Drag { None, Pan, Orbit, Zoom, MaybeClick, SketchDim, Handle, Box, Part };
   Drag    myDrag = Drag::None;
   double  myMoveStep = 0, myAngleStep = M_PI / 180;
   QPointF myPress, myLast;

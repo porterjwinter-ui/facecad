@@ -20,6 +20,7 @@
 #include "Sketch.hpp"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -49,14 +50,47 @@ struct Verdict {
   bool gateUsable = true;   // false when the sketch did not solve to begin with
 };
 
-// Rebuild `src` inside `dst`, filling emap with old -> new entity ids.
-bool replay(const Sketch& src, Sketch& dst, std::map<EntityId, EntityId>& emap);
+// Rebuild `src` inside `dst`, filling emap with old -> new entity ids. With
+// `only`, just those of its constraints.
+bool replay(const Sketch& src, Sketch& dst, std::map<EntityId, EntityId>& emap,
+            const std::set<ConstraintId>* only = nullptr);
 
-// Candidates implied by an entity that was just drawn. `tol` is in model
-// units (the caller converts a pixel radius); `angleTolDeg` is the
-// axis-alignment window, a few degrees, as in every other CAD line tool.
+// How big each line and circle is; and whether, against that, any has since been
+// squashed to next to nothing -- which satisfies most constraints and is never
+// what was meant by one.
+std::map<EntityId, double> sizesOf(const Sketch& s);
+bool squashed(const Sketch& s, const std::map<EntityId, double>& before);
+
+// Which of the sketch's constraints stand in the way of these, already on it:
+// a smallest set, so that giving up any one of them is enough.
+//
+// Sketch::minimalConflict() answers a narrower question -- is there any
+// solution at all -- and there nearly always is one: every line shrunk to a
+// point is level, plumb and parallel to everything. Nobody means that, so here
+// a solution that squashes a line or a circle to nothing is not one.
+std::vector<ConstraintId> inTheWay(const Sketch& s, const std::vector<ConstraintId>& wanted);
+
+// A curve as numbers, whether it is in the sketch or still following the
+// cursor. Line: x1 y1 x2 y2. Circle: cx cy r. Arc: cx cy r a0 a1.
+struct Draft {
+  fc::sketch::GeomType type = fc::sketch::GeomType::Line;
+  std::vector<double>  at;
+};
+
+// Candidates implied by a curve. `self` is its id, or 0 while it is not in the
+// sketch yet: the candidates then name it 0. `tol` is in model units (the
+// caller converts a pixel radius); `angleTolDeg` is the window for a
+// direction, a few degrees, as in every other CAD line tool.
+std::vector<Candidate> infer(const Sketch& s, const Draft& d, EntityId self,
+                             double tol, double angleTolDeg);
+
+// The same, for an entity that was just drawn.
 std::vector<Candidate> inferFor(const Sketch& s, EntityId justAdded,
                                 double tol, double angleTolDeg);
+
+// Of the candidates of a curve that is not drawn yet, the ones the gate would
+// let through if it were drawn now: what a click is going to add.
+std::vector<Candidate> wouldAdd(const Sketch& s, const Draft& d, const std::vector<Candidate>& cands);
 
 // The gate. Nothing reaches the real sketch that has not passed through here.
 Verdict screen(const Sketch& s, const std::vector<Candidate>& cands);

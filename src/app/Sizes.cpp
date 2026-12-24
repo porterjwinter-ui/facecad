@@ -183,6 +183,11 @@ void MainWindow::fillSizes(const fc::ElementKey& key, const TopoDS_Shape& shape)
     for (const auto& c : sk.constraints()) {
       if (mySizes.size() >= 4) break;
       if (!c.isDimension() || !c.driving || c.type == C::Offset) continue;
+      // Only a dimension someone put on the sketch: it has a name (d1). What
+      // holds a point to the origin, or anything else the sketch keeps for
+      // itself, is stored like a dimension but is not one, and changing it
+      // from here moved the sketch off the point it was tied to.
+      if (c.name.empty()) continue;
       bool on = false;
       for (const auto id : c.operands) if (std::find(drawn.begin(), drawn.end(), id) != drawn.end()) on = true;
       if (!on) continue;

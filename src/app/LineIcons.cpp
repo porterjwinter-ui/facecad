@@ -290,6 +290,10 @@ const Icon kIcons[] = {
     {"Assembled", "R4 12 16 8 1.5|R8 4 8 8 1.5"},
     {"Clash", "R3 3 12 12 1.5|R9 9 12 12 1.5|#R9 9 6 6 0.5"},
     {"Insert Part", "~R3 3 18 18 3|M12 7v8|M8.5 11.5l3.5 3.5 3.5-3.5"},
+    // A limit put where the part stands now: the stop, and the arrow up to it. No limits: free both ways.
+    {"Fit Min", "M5 4v16|M20 12H9|M13 8l-4 4 4 4"},
+    {"Fit Max", "M19 4v16|M4 12h11|M11 8l4 4-4 4"},
+    {"Fit Free", "M4 12h16|M8 8l-4 4 4 4|M16 8l4 4-4 4"},
     // --- the window's own ----------------------------------------------------
     {"tl-begin", "M6 5v14|M19 6l-8 6 8 6z"},
     {"tl-prev", "M15 6l-7 6 7 6"},
@@ -307,6 +311,14 @@ const Icon kIcons[] = {
     {"appbar-save", "R4 4 16 16 2|M8 4v6h8V4|M8 20v-6h8v6"},
     {"appbar-file", "M6 3h8l4 4v14H6z|M14 3v4h4"},
     {"appbar-plus", "M12 5v14|M5 12h14"},
+    {"Constraints", "O12 12 2.5 2.5|O12 4.5 2 2|O19 9.5 2 2|O16.5 18.5 2 2|O7.5 18.5 2 2|O5 9.5 2 2"},
+    {"AI", "M4 5h16v11h-9l-4 4v-4H4z"},
+    {"Voice;ai-mic", "R9 3 6 11 3|M5 11.5c0 3.9 3.1 6.5 7 6.5s7-2.6 7-6.5|M12 18v3.5"},
+    {"ai-open", "M9 6l6 6-6 6"},
+    {"ai-shut", "M6 9l6 6 6-6"},
+    {"ai-send", "M12 20V5|M6 11l6-6 6 6"},
+    {"ai-stop", "#R6 6 12 12 2"},
+    {"ai-attach", "M19 11l-7.5 7.5c-1.8 1.8-4.6 1.8-6.4 0s-1.8-4.6 0-6.4l7.4-7.4c1.2-1.2 3.1-1.2 4.3 0s1.2 3.1 0 4.3l-7.3 7.3c-0.6 0.6-1.5 0.6-2.1 0s-0.6-1.5 0-2.1L14 7.5"},
     {"appbar-data", "M12 15V4|M8 8l4-4 4 4|M5 15v4h14v-4"},
 };
 

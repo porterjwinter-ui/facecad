@@ -19,6 +19,17 @@ IBM Plex Sans and IBM Plex Mono, (c) 2017 IBM Corp., under the SIL Open Font
 License, version 1.1 - the text in
 [src/app/fonts/OFL-IBM-Plex.txt](src/app/fonts/OFL-IBM-Plex.txt).
 
+## whisper.cpp, a Whisper model and miniaudio (`third_party/whisper`)
+
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6 with ggml, (c) the
+ggml authors, under the MIT License - the text in
+[third_party/whisper/LICENSE](third_party/whisper/LICENSE). Only what runs on
+the processor is here. `model/ggml-base.en-q5_1.bin` is OpenAI's Whisper
+`base.en`, MIT License, converted and quantised by the whisper.cpp project.
+
+[miniaudio](https://miniaud.io) by David Reid, public domain or MIT-0; the text
+is at the end of `miniaudio/miniaudio.h`.
+
 ## Linked at run time, not included here
 
 - [OpenCASCADE Technology](https://dev.opencascade.org) - LGPL-2.1 with the

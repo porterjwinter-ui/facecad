@@ -244,6 +244,7 @@ QString MainWindow::linkFor(const fc::ElementKey& k) {
 // ----------------------------------------------------------------------- glow
 
 void MainWindow::glowStep(fc::FeatureId id) {
+  hoverFit(id);                    // a fit pointed at shows what it lets its part do (Fits.cpp)
   if (!id || myDoc.body().isNull() || mySketch->active() || myPanel->running()) {
     if (!myPrintShown) myViewport->setGlow(TopoDS_Shape());
     return;

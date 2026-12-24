@@ -98,6 +98,10 @@ bool isChainingTool(SketchTool t);
 // A spline ends on Escape rather than after a fixed number of clicks.
 bool isSplineTool(SketchTool t);
 
+// The point of a sketch that is its origin: a fixed one, there once something
+// has been tied to it. 0 when it is not there and `make` does not ask for it.
+fc::sketch::EntityId originEntity(fc::sketch::Sketch& s, bool make);
+
 class SketchSession : public QObject {
   Q_OBJECT
 public:
@@ -281,7 +285,9 @@ public:
   bool selectionBox(double& u0, double& v0, double& u1, double& v1, bool& crossing) const;
   // The curve under (u,v), or 0. Shared by picking and by whole-entity
   // dragging so the two can never disagree about what you clicked on.
-  fc::sketch::EntityId entityAt(double u, double v) const;
+  // With `ok`, the nearest of the curves it says yes to.
+  fc::sketch::EntityId entityAt(double u, double v,
+                                const std::function<bool(fc::sketch::EntityId)>& ok = {}) const;
   bool isSelected(fc::sketch::EntityId id) const;
   // POINTS are selected as points: the end of a line, the centre of a circle,
   // a spline's pole -- (entity, which point of it). A sketch point, which is
@@ -299,6 +305,51 @@ public:
   bool constraintButton(SketchTool t);
   // How many things a constraint is between.
   static int picksFor(SketchTool t);
+  // (entity, which point of it; -1 the whole of it)
+  using PickRef = std::pair<fc::sketch::EntityId, int>;
+  // Whether a constraint can take this, with those picked already.
+  bool pickFits(SketchTool t, const std::vector<PickRef>& have, const PickRef& pick) const;
+  // Whether everything selected is something the constraint can take. True
+  // with nothing selected.
+  bool constraintSuits(SketchTool t) const;
+  // While a constraint is the tool: what a click at (u, v) would pick for it.
+  bool constraintPickAt(double u, double v, fc::sketch::EntityId& id, int& part) const;
+  // While a constraint is the tool: false for a curve it cannot take, which is
+  // drawn faint.
+  bool pickable(fc::sketch::EntityId id) const;
+
+  // --- a constraint that was refused -----------------------------------------
+  // What it was, what it was for, and the constraints that stand in its way.
+  struct Conflict {
+    SketchTool tool = SketchTool::Select;
+    std::vector<fc::sketch::EntityId> curves;
+    std::vector<PickRef> points;
+    std::vector<fc::sketch::ConstraintId> blame;
+    std::vector<fc::sketch::ConstraintId> dropped;   // given up for it so far
+    bool on() const { return !blame.empty(); }
+  };
+  const Conflict& conflict() const { return myConflict; }
+  bool blamed(fc::sketch::ConstraintId id) const {
+    return std::find(myConflict.blame.begin(), myConflict.blame.end(), id) != myConflict.blame.end();
+  }
+  // Take this one away and make the refused one instead: one undo step. If
+  // something else is in the way as well, nothing changes and that is asked.
+  bool replaceConflict(fc::sketch::ConstraintId id);
+  void clearConflict();
+
+  // --- the constraints on one thing --------------------------------------------
+  // Every constraint and dimension on a curve, or on one point of it.
+  std::vector<fc::sketch::ConstraintId> constraintsOn(fc::sketch::EntityId id, int part = -1) const;
+  // "Parallel", "Fix": what the constraint is called. A dimension: its name.
+  QString constraintKind(fc::sketch::ConstraintId id) const;
+  // The same for a list of what is on `on`: with what it is held to.
+  QString constraintRow(fc::sketch::ConstraintId id, fc::sketch::EntityId on) const;
+
+  // --- what a click is about to add ----------------------------------------------
+  // The constraints the curve following the cursor will get if it is put down
+  // where it is, and the curve each is with (0: none).
+  struct Hint { int type; fc::sketch::EntityId with; };
+  const std::vector<Hint>& hints() const { return myHints; }
   // --- tools that have a window ---------------------------------------------
   // Round, Offset and bringing model edges in each open a small window with
   // their value in it. While it is open the sketch is a SCRATCH copy: every
@@ -549,6 +600,25 @@ public:
 private:
   void   commitCircle(double cu, double cv, double ru, double rv, bool ctrl);
   void   runGate(fc::sketch::EntityId justAdded, bool ctrl);
+  // Makes the constraint, or leaves the sketch in any state and says why not;
+  // applyConstraintTool() puts it back.
+  bool   tryConstraint(SketchTool t, std::vector<fc::sketch::ConstraintId>& blame);
+  // A Fix is two constraints that are one thing to a person: the other one.
+  fc::sketch::ConstraintId pinTwin(fc::sketch::ConstraintId id) const;
+  void   dropConstraint(fc::sketch::ConstraintId id);
+  void   pushUndo(fc::sketch::Sketch::State state);
+  std::vector<PickRef> picks() const;
+  void   updateHints(bool ctrl);
+  void   clearHints() { myHints.clear(); myHintKey.clear(); }
+  // Whether a constraint is ever put on a point (the origin is one).
+  static bool takesPoint(SketchTool t);
+  Conflict          myConflict;
+  std::vector<Hint> myHints;
+  std::string       myHintKey;                     // what myHints was worked out for
+  // The tool to go back to once the constraint asked for in the middle of it
+  // is made. Select: none, the constraint stays the tool.
+  SketchTool        myReturn = SketchTool::Select;
+  SketchTool        beforeConstraint() const;
   void   offerFields(fc::sketch::EntityId e);
   void   offerRectFields(fc::sketch::EntityId width, fc::sketch::EntityId height);
   void   openFields(const std::vector<FieldSpec>& specs, bool focus = false);

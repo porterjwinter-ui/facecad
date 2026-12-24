@@ -1068,6 +1068,18 @@ QString CommandPanel::validate() {
 
 void CommandPanel::schedule() { if (!myBuilding) myTimer->start(); }
 
+bool CommandPanel::previewWith(const std::function<void()>& more) {
+  if (!running() || !myPreviewOk || myBuilding || build::busy()) return false;
+  QString why;
+  bool built = true;
+  const fc::RecomputeReport rep = myDoc.beginPreview([&] {
+    built = apply(why);
+    if (built && more) more();
+  });
+  myVp->showPlacements();
+  return built && rep.ok;
+}
+
 void CommandPanel::flush() {
   if (myTimer->isActive()) { myTimer->stop(); refresh(); }
 }

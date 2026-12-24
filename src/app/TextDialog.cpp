@@ -1,4 +1,5 @@
 #include "TextDialog.hpp"
+#include "SketchShape.hpp"
 #include "Units.hpp"
 
 #include <QCheckBox>
@@ -7,6 +8,7 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFontComboBox>
+#include <QSet>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -26,6 +28,17 @@ bool askText(QWidget* parent, TextSpec& spec, const std::function<void(const Tex
   text->setTabChangesFocus(true);
   auto* font = new QFontComboBox;
   font->setFontFilters(QFontComboBox::ScalableFonts);
+  // A list to choose from, not a line to type in: letters typed with the
+  // cursor here became part of the font's name. And only the fonts a text can
+  // be drawn in -- the others came out in a stand-in.
+  font->setEditable(false);
+  {
+    QSet<QString> known;
+    for (const std::string& n : fc::textFonts()) known.insert(QString::fromStdString(n).toLower());
+    if (!known.isEmpty())
+      for (int i = font->count() - 1; i >= 0; --i)
+        if (!known.contains(font->itemText(i).toLower())) font->removeItem(i);
+  }
   font->setCurrentFont(QFont(spec.font));
   auto* height = new QDoubleSpinBox;
   height->setRange(0.0001, 1e5); height->setDecimals(units::places()); height->setSuffix(units::suffix());

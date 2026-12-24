@@ -2117,8 +2117,9 @@ QPixmap render(const QString& n, int px, qreal dpr) {
   QPixmap pm(int(px * dpr), int(px * dpr));
   pm.setDevicePixelRatio(dpr);
   pm.fill(Qt::transparent);
+  // (The painter scales by the picture's ratio itself: scaled here as well, a
+  // sharp screen showed the top left quarter of every icon.)
   QPainter g(&pm);
-  g.scale(dpr, dpr);
   draw(g, n, px);
   return pm;
 }
@@ -2233,6 +2234,32 @@ void paintGlyph(QPainter& g, const QString& name, const QRect& into) {
   g.translate(into.topLeft());
   draw(g, name, std::min(into.width(), into.height()));
   g.restore();
+}
+
+QPixmap appMark(int px, double margin) {
+  QPixmap pm(px, px);
+  pm.fill(Qt::transparent);
+  QPainter g(&pm);
+  g.setRenderHint(QPainter::Antialiasing, true);
+  const double side = px * (1 - 2 * margin), k = side / 22;
+  g.translate(px * margin, px * margin);
+  g.setPen(Qt::NoPen);
+  g.setBrush(QColor(theme::kAccentDim));
+  g.drawRoundedRect(QRectF(0, 0, side, side), 5 * k, 5 * k);
+  const int in = int(std::lround(14 * k));
+  QPixmap ic(in, in);
+  ic.fill(Qt::transparent);
+  {
+    QPainter t(&ic);
+    t.setRenderHint(QPainter::Antialiasing, true);
+    t.scale(in / 14.0, in / 14.0);
+    draw(t, "Box", 14);
+    t.resetTransform();
+    t.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    t.fillRect(ic.rect(), QColor(theme::kTextOnAcc));
+  }
+  g.drawPixmap(QPointF((side - in) / 2, (side - in) / 2), ic);
+  return pm;
 }
 
 QStringList known() {

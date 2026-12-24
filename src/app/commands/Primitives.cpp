@@ -436,7 +436,7 @@ void registerSolidCommands() {
         "Spin a sketch profile about an axis: a sketch line, a model edge or an axis. Swing the arc, or type the angle.",
         {"SOLID", "CREATE", "", true},
         {sel("profile", "Profile", Accepts::Profile, 1, 1),
-         sel("axisPick", "Axis", Accepts::Edge | Accepts::SketchCurve | Accepts::Axis, 0, 1),
+         shown(sel("axisPick", "Axis", Accepts::Edge | Accepts::SketchCurve | Accepts::Axis, 0, 1)),
          when(choice("axis", "Or Axis", {"Sketch X axis", "Sketch Y axis", "X", "Y", "Z"}, "Sketch X axis"),
               [](const Args& a) { return !a.hasPick("axisPick"); }),
          choice("extent", "Type", {"One Side", "Symmetric", "Two Sides"}, "One Side"),

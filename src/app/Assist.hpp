@@ -41,6 +41,9 @@ public:
   QAction* first() const { return myFirst; }
   QString  note() const { return myNote; }
 
+signals:
+  void pointedAt(int index);      // -1: at none
+
 private slots:
   void pressed(int index);
 
@@ -185,6 +188,7 @@ public:
 signals:
   void edited(QString text);
   void pointedAt(bool on);
+  void pressed();                    // the mouse went down on it
   // While it is dragged: the figure under the cursor now; and the drag over.
   void scrubbed(QString text);
   void scrubDone(bool changed);
@@ -206,7 +210,7 @@ private:
   // A press that moves is a drag of the number; one that does not, a click
   // to type.
   bool       myPressed = false, myScrubbing = false;
-  bool       mySigned = false, myWarn = false;
+  bool       mySigned = false, myWarn = false, myCanScrub = true;
   int        myPressX = 0;
   double     myScrubFrom = 0;
   QLabel*    myPrefix = nullptr;
@@ -217,14 +221,19 @@ private:
   QString    myValue;
 };
 
-// The guards of the design, listed: "Guards · 1 broken", and a row each with
-// what it measures now and its limit ("12.4 ≥ 2"). A click on a row selects
-// the two things it is between; the × at its end removes it.
+// Conditions, listed: "Guards · 1 broken", and a row each; or "Constraints · 4",
+// the ones on the curve that is selected. A click on a row selects what it is
+// about; the × at its end removes it.
 class GuardCard : public QFrame {
   Q_OBJECT
 public:
-  struct Row { QString text; bool held = true; };
-  explicit GuardCard(QWidget* parent);
+  struct Row {
+    QString text; bool held = true;
+    bool operator==(const Row& o) const { return text == o.text && held == o.held; }
+  };
+  // `tone`: the colour of what holds.
+  explicit GuardCard(QWidget* parent, const QString& title = QStringLiteral("Guards"), int width = 168,
+                     std::function<const char*()> tone = {});
   void setRows(const std::vector<Row>& rows);
   int  rowCount() const { return int(myRows.size()); }
   QString heading() const;
@@ -234,8 +243,14 @@ public:
 signals:
   void picked(int row);
   void removed(int row);
+  void pointedAt(int row);        // -1: at none
+
+protected:
+  bool eventFilter(QObject* o, QEvent* e) override;
 
 private:
+  QString myTitle, myDrawnIn;
+  std::function<const char*()> myTone;
   QLabel*      myHead = nullptr;
   QTreeWidget* myList = nullptr;
   std::vector<Row> myRows;

@@ -64,7 +64,10 @@ QTreeWidget* plainList(QWidget* parent, int columns) {
 
 // (Drawn with Qt Quick: qml/ActionPill.qml.)
 ActionPill::ActionPill(QWidget* parent) : QmlCard("ActionPill.qml", parent) {
-  if (QQuickItem* r = rootObject()) connect(r, SIGNAL(triggered(int)), this, SLOT(pressed(int)), Qt::QueuedConnection);
+  if (QQuickItem* r = rootObject()) {
+    connect(r, SIGNAL(triggered(int)), this, SLOT(pressed(int)), Qt::QueuedConnection);
+    connect(r, SIGNAL(pointed(int)), this, SIGNAL(pointedAt(int)), Qt::QueuedConnection);
+  }
 }
 
 void ActionPill::pressed(int index) {
@@ -642,12 +645,17 @@ bool SizeChip::scrub(QEvent* e) {
   if (e->type() == QEvent::MouseButtonPress && static_cast<QMouseEvent*>(e)->button() == Qt::LeftButton) {
     bool ok = false;
     myScrubFrom = myValue.toDouble(&ok);
-    myPressed = ok;
+    // (What is not a number -- a limit not set, shown as a dash -- cannot be
+    // dragged; a click on it still opens it to be typed.)
+    myCanScrub = ok;
+    myPressed = ok || mySigned;
     myScrubbing = false;
     myPressX = int(static_cast<QMouseEvent*>(e)->globalPosition().x());
-    return ok;
+    emit pressed();
+    return myPressed;
   }
   if (e->type() == QEvent::MouseMove && myPressed) {
+    if (!myCanScrub) return true;
     auto* m = static_cast<QMouseEvent*>(e);
     const int dx = int(m->globalPosition().x()) - myPressX;
     if (!myScrubbing && std::abs(dx) < 4) return true;
@@ -707,10 +715,11 @@ bool SizeChip::eventFilter(QObject* o, QEvent* e) {
 
 // ------------------------------------------------------------------ GuardCard
 
-GuardCard::GuardCard(QWidget* parent) : QFrame(parent) {
+GuardCard::GuardCard(QWidget* parent, const QString& title, int width, std::function<const char*()> tone)
+    : QFrame(parent), myTitle(title), myTone(tone ? std::move(tone) : [] { return theme::kCreate; }) {
   setObjectName("guardCard");
   setAttribute(Qt::WA_NoMousePropagation, true);
-  setFixedWidth(168);
+  setFixedWidth(width);
   theme::sheet(this, [] {
     return cardSheet("guardCard", 14) + QString("QLabel { font-size:13px; font-weight:600; padding:8px 10px; }");
   });
@@ -724,6 +733,8 @@ GuardCard::GuardCard(QWidget* parent) : QFrame(parent) {
   myList->header()->setSectionResizeMode(0, QHeaderView::Stretch);
   myList->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   myList->setMouseTracking(true);
+  myList->viewport()->installEventFilter(this);
+  connect(myList, &QTreeWidget::itemEntered, this, [this](QTreeWidgetItem* it) { emit pointedAt(myList->indexOfTopLevelItem(it)); });
   col->addWidget(myList);
   // (After the click has been dealt with: what it asks for fills the list again.)
   connect(myList, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it, int column) {
@@ -737,7 +748,7 @@ GuardCard::GuardCard(QWidget* parent) : QFrame(parent) {
     if (w == myHead) {
       bool broken = false;
       for (const Row& r : myRows) if (!r.held) broken = true;
-      p.text(p.of(myHead).adjusted(10, 0, -10, 0), myHead->text(), broken ? theme::kError : theme::kCreate, 13, 600);
+      p.text(p.of(myHead).adjusted(10, 0, -10, 0), myHead->text(), broken ? theme::kError : myTone(), 13, 600);
       return true;
     }
     if (w == myList) { p.rows(myList); return true; }
@@ -748,19 +759,28 @@ GuardCard::GuardCard(QWidget* parent) : QFrame(parent) {
 
 QString GuardCard::heading() const { return myHead->text(); }
 
+bool GuardCard::eventFilter(QObject* o, QEvent* e) {
+  if (o == myList->viewport() && e->type() == QEvent::Leave) emit pointedAt(-1);
+  return QFrame::eventFilter(o, e);
+}
+
 void GuardCard::setRows(const std::vector<Row>& rows) {
+  // (Asked at every move of the mouse: a list made again under the cursor
+  // would lose the row being pressed.)
+  if (rows == myRows && myDrawnIn == myTone()) return;
+  myDrawnIn = myTone();
   myRows = rows;
   int broken = 0;
   for (const Row& r : rows) if (!r.held) ++broken;
-  myHead->setText(broken ? QString::fromUtf8("Guards  ·  %1 broken").arg(broken)
-                         : QString::fromUtf8("Guards  ·  %1").arg(rows.size()));
-  myHead->setStyleSheet(QString("color:%1;").arg(broken ? theme::kError : theme::kCreate));
+  myHead->setText(myTitle + (broken ? QString::fromUtf8("  ·  %1 broken").arg(broken)
+                                    : QString::fromUtf8("  ·  %1").arg(rows.size())));
+  myHead->setStyleSheet(QString("color:%1;").arg(broken ? theme::kError : myTone()));
   myList->clear();
   for (const Row& r : rows) {
     auto* it = new QTreeWidgetItem(myList);
     it->setText(0, r.text);
     it->setText(1, QString::fromUtf8("×"));
-    it->setForeground(0, QColor(r.held ? theme::kCreate : theme::kError));
+    it->setForeground(0, QColor(r.held ? myTone() : theme::kError));
     it->setForeground(1, QColor(theme::kTextDim));
     it->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
     it->setToolTip(1, "Remove");

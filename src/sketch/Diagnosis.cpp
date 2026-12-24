@@ -1,5 +1,7 @@
 #include "Diagnosis.hpp"
 
+#include <cstdlib>
+
 #include <Eigen/Dense>
 
 #include <algorithm>
@@ -1227,6 +1229,86 @@ void diagnose(Sketch& s, Diagnosis& d) {
           d.underConstrained.push_back(e.id);
           break;
         }
+  }
+
+  // A dependency that holds only EXACTLY on the solution -- a rectangle's
+  // fourth corner on the circle its other three are on -- is not seen by the
+  // rank above: the pose is right to the solver's accuracy, not to the rank
+  // threshold's, and the equations read as independent by a hair. So the
+  // question is put the way a person puts it: can the sketch actually be
+  // moved? Each direction the equations ALMOST leave free is tried -- the
+  // numbers pushed a little that way and brought back onto the solution by
+  // the shortest way. If that leaves them still displaced, it is a freedom
+  // the sketch has, whatever the count said; if they come back (or there is
+  // no solution near), it was only the geometry sitting somewhere special.
+  {
+    const Eigen::MatrixXd J = jacobian(eqs, allRows(m), home, n);
+    Eigen::FullPivLU<Eigen::MatrixXd> lu(J);
+    lu.setThreshold(1e-5);
+    const int loose = int(lu.rank());
+    static const bool off = [] { const char* v = std::getenv("FACECAD_NO_MOVE_PROBE"); return v && *v && *v != '0'; }();
+    if (!off && n - loose > d.dof) {
+      const Eigen::MatrixXd nearly = lu.kernel();            // columns: the directions almost free
+      // The size of the sketch itself, so the test is the same one whatever
+      // unit it was drawn in.
+      double size = 0.0;
+      for (double v : home) size = std::max(size, std::fabs(v));
+      if (size <= 0.0) size = 1.0;
+      const double step = 1e-2 * size;
+      std::vector<Eigen::VectorXd> moves;                    // the ones the sketch really can go along
+      for (int k = 0; k < nearly.cols(); ++k) {
+        Eigen::VectorXd way = nearly.col(k);
+        // Apart from the ones already found.
+        for (const auto& got : moves) way -= got.dot(way) * got;
+        const double len = way.norm();
+        if (len < 1e-6) continue;
+        way /= len;
+        Vec there = home;
+        for (int i = 0; i < n; ++i) there[std::size_t(i)] += step * way(i);
+        // Brought back onto the solution by the shortest way, here and not by
+        // the solver: its "close enough" is an absolute number, and a sketch
+        // drawn a thousand times smaller would be let off where this one is
+        // not. Each equation is divided by the size of its own gradient, so
+        // what is left of it is a distance, and "solved" is that distance
+        // against the size of the sketch.
+        bool settled = false;
+        for (int round = 0; round < 16 && !settled; ++round) {
+          Eigen::MatrixXd Jn = Eigen::MatrixXd::Zero(m, n);
+          Eigen::VectorXd rn = Eigen::VectorXd::Zero(m);
+          std::vector<double> grad;
+          for (int i = 0; i < m; ++i) {
+            const Equation& e = eqs[std::size_t(i)];
+            grad.assign(e.params.size(), 0.0);
+            e.gradient(there, grad.data());
+            for (std::size_t k = 0; k < e.params.size(); ++k) Jn(i, e.params[k]) += grad[k];
+            const double nrm = Jn.row(i).norm();
+            if (nrm > 0) { Jn.row(i) /= nrm; rn(i) = e.residual(there) / nrm; }
+          }
+          const double off = rn.cwiseAbs().maxCoeff();
+          if (!std::isfinite(off)) break;
+          if (off < 1e-10 * size) { settled = true; break; }
+          const Eigen::VectorXd fix = Jn.completeOrthogonalDecomposition().solve(-rn);
+          if (!fix.allFinite() || fix.norm() > 4 * step) break;      // no solution near by: it does not go that way
+          for (int i = 0; i < n; ++i) there[std::size_t(i)] += fix(i);
+        }
+        if (!settled) continue;
+        double along = 0;
+        for (int i = 0; i < n; ++i) along += (there[std::size_t(i)] - home[std::size_t(i)]) * way(i);
+        if (along > 0.5 * step) moves.push_back(way);
+      }
+      if (int(moves.size()) > d.dof) {
+        d.dof = int(moves.size());
+        d.genericDof = std::max(d.genericDof, d.dof);
+        d.underConstrained.clear();
+        for (const auto& e : s.entities())
+          for (int p : e.params) {
+            bool moving = false;
+            if (p >= 0 && p < n)
+              for (const auto& way : moves) if (std::fabs(way(p)) > 1e-6) moving = true;
+            if (moving) { d.underConstrained.push_back(e.id); break; }
+          }
+      }
+    }
   }
 
   std::set<ConstraintId> flat;

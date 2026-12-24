@@ -49,6 +49,8 @@ QIcon get(const QString& command, int px = 32);
 // Draw a glyph straight into an existing painter, for widgets that paint
 // themselves (the document tab's cube, the timeline's playback controls).
 void paintGlyph(QPainter& g, const QString& name, const QRect& into);
+// The app's own icon: its mark on a tile, with `margin` of the side left clear.
+QPixmap appMark(int px, double margin = 0);
 
 // Every name this module draws deliberately. The self-test asserts that no
 // ribbon command falls through to the placeholder.

@@ -125,6 +125,9 @@ constexpr int    kPingMs = 320;
 
 Viewport::Viewport(fc::Document& doc, QWidget* parent)
     : QOpenGLWidget(parent), myDoc(doc) {
+  QSurfaceFormat smooth = format();
+  smooth.setSamples(4);
+  setFormat(smooth);
   setMouseTracking(true);          // hover pre-highlight needs every move
   setFocusPolicy(Qt::StrongFocus);
   setMinimumSize(480, 360);
@@ -386,6 +389,23 @@ void Viewport::initializeGL() {
   myGlReady = true;
 }
 
+// What stands on the canvas at a size in pixels -- the view cube, the widths of
+// lines, how near a pick must be -- is that size as Qt counts them. OCCT counts
+// the screen's own, of which a sharp screen has two or more to each.
+void Viewport::scaleToScreen() {
+  const double k = dpr();
+  if (k == myScaledTo) return;
+  myScaledTo = k;
+  myView->ChangeRenderingParams().Resolution = (unsigned int)std::lround(72 * k);
+  myCtx->SetPixelTolerance(int(std::lround(6 * k)));
+  myCube->SetSize(52.0 * k);
+  myCube->SetFontHeight(14.0);          // (lettering goes by the resolution)
+  const int in = int(std::lround(84 * k));
+  myCube->SetTransformPersistence(new Graphic3d_TransformPers(
+      Graphic3d_TMF_TriedronPers, Aspect_TOTP_RIGHT_UPPER, Graphic3d_Vec2i(in, in)));
+  if (myCubeShown) myCtx->Redisplay(myCube, Standard_False);
+}
+
 void Viewport::paintGL() {
   if (!myGlReady) return;
   applyProjection();
@@ -408,6 +428,7 @@ void Viewport::paintGL() {
           myView->MustBeResized();
           myView->Invalidate();
         }
+        scaleToScreen();
         if (myPendingFit && !myBuilding && !fc::Document::building()) {
           myPendingFit = false;
           if (!shownBody().isNull() || !shownBody().meshes().empty()) myView->FitAll(0.12, Standard_False);
@@ -423,6 +444,10 @@ void Viewport::paintGL() {
         f->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
         f->glActiveTexture(GL_TEXTURE0);
         f->glBindTexture(GL_TEXTURE_2D, 0);
+        // How rows are packed when a picture is sent: OCCT leaves it as its own
+        // lettering wanted it, and Qt, which counts on 4, sent letters skewed.
+        f->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        f->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         f->glDisable(GL_DEPTH_TEST);
         f->glDisable(GL_CULL_FACE);
         f->glDisable(GL_SCISSOR_TEST);
@@ -434,6 +459,16 @@ void Viewport::paintGL() {
   p.endNativePainting();
   paintOverlay(p);
   p.end();
+}
+
+QImage Viewport::shown() {
+  QImage img = grabFramebuffer();
+#if defined(__APPLE__)
+  // A frame drawn into a picture there comes without what goes over the model.
+  QPainter p(&img);
+  paintOverlay(p);
+#endif
+  return img;
 }
 
 bool Viewport::sizeLineAt(std::size_t i, QPointF& a2, QPointF& b2) const {
@@ -549,6 +584,7 @@ void Viewport::paintOverlay(QPainter& p) {
   myPainter.paint(p, sc);
   }
   paintHandles(p);
+  paintMotion(p);            // what a fit lets its part do (ViewportParts.cpp)
 
   // --- selection box --------------------------------------------------------
   if (myDrag == Drag::Box) {
@@ -914,13 +950,18 @@ void Viewport::rebuildUnguarded() {
   if (!shownBody().isNull() || !shownBody().meshes().empty()) {
     // Hidden bodies are left out of what is drawn and picked.
     TopoDS_Shape shown = shownBody().shape();
-    const bool someHidden = !myHiddenBodies.empty() && !myBase;
+    // (While a command previews too: what is on show then is the model as it
+    // was before the command, with the same bodies.)
+    const bool someHidden = !myHiddenBodies.empty();
     if (someHidden || !shownBody().meshes().empty()) {
       BRep_Builder bb;
       TopoDS_Compound c;
       bb.MakeCompound(c);
       bool any = false;
-      if (someHidden) {
+      if (someHidden && myBase) {
+        for (const auto& [id, shape] : shownParts())
+          if (bodyVisible(id)) { bb.Add(c, shape); any = true; }
+      } else if (someHidden) {
         for (const auto& b : myDoc.bodies())
           if (!b.mesh && bodyVisible(b.id)) { bb.Add(c, b.shape); any = true; }
       } else if (!shown.IsNull()) {
@@ -930,8 +971,10 @@ void Viewport::rebuildUnguarded() {
       // The mesh bodies beside the exact ones, each by the faces it is drawn
       // by: the same object on the canvas, so the cursor finds them the same
       // way.
-      for (const auto& [id, part] : shownBody().meshes())
-        if (myBase || bodyVisible(id)) { bb.Add(c, part.shown); any = true; }
+      // (shownParts() has them already.)
+      if (!(someHidden && myBase))
+        for (const auto& [id, part] : shownBody().meshes())
+          if (bodyVisible(id)) { bb.Add(c, part.shown); any = true; }
       shown = any ? TopoDS_Shape(c) : TopoDS_Shape();
     }
     // Parts the fits have moved are shown where they stand: each such body
@@ -943,7 +986,7 @@ void Viewport::rebuildUnguarded() {
         TopoDS_Compound c;
         bb.MakeCompound(c);
         for (const auto& [id, shape] : shownParts()) {
-          if (!myBase && !bodyVisible(id)) continue;
+          if (!bodyVisible(id)) continue;
           int at = -1;
           for (std::size_t i = 0; i < moves.size(); ++i) if (moves[i].body == id) at = int(i);
           if (at < 0) { bb.Add(c, shape); continue; }
@@ -1386,7 +1429,7 @@ void Viewport::setLater(const TopoDS_Shape& edges) {
   update();
 }
 
-QImage Viewport::picture(const TopoDS_Shape& shape, const QSize& size) {
+QImage Viewport::picture(const TopoDS_Shape& shape, const QSize& size, const gp_Dir* eye, const gp_Dir* up) {
   if (!myGlReady || shape.IsNull() || size.isEmpty()) return QImage();
   QImage out;
   makeCurrent();
@@ -1427,8 +1470,10 @@ QImage Viewport::picture(const TopoDS_Shape& shape, const QSize& size) {
     myPicCtx->Display(body, AIS_Shaded, -1, Standard_False);
     // On the card's own ground, from the home corner, all of it in view.
     myPicView->SetBackgroundColor(occ(QColor(theme::kSurface)));
-    if (myYUp) myPicView->SetProj(V3d_XposYposZpos); else myPicView->SetProj(V3d_XposYnegZpos);
-    if (myYUp) myPicView->SetUp(0, 1, 0); else myPicView->SetUp(0, 0, 1);
+    if (eye) myPicView->SetProj(eye->X(), eye->Y(), eye->Z());
+    else if (myYUp) myPicView->SetProj(V3d_XposYposZpos); else myPicView->SetProj(V3d_XposYnegZpos);
+    if (up) myPicView->SetUp(up->X(), up->Y(), up->Z());
+    else if (myYUp) myPicView->SetUp(0, 1, 0); else myPicView->SetUp(0, 0, 1);
     Handle(Aspect_NeutralWindow) win = Handle(Aspect_NeutralWindow)::DownCast(myPicView->Window());
     Standard_Integer ww = 0, wh = 0;
     win->Size(ww, wh);
@@ -2687,6 +2732,17 @@ void Viewport::mouseMoveEvent(QMouseEvent* e) {
     update();
     return;
   }
+  if (myDrag == Drag::Part) {
+    // A part being dragged along what its fit allows (ViewportParts.cpp).
+    if (myPartMove) myPartMove(pos);
+    return;
+  }
+  if (myDrag == Drag::MaybeClick && myPressButton == Qt::LeftButton && myMoved && !myPlanePick &&
+      !(mySketch && mySketch->active()) && partDragBegins(pos)) {
+    myDrag = Drag::Part;
+    setCursor(Qt::ClosedHandCursor);
+    return;
+  }
   if (myDrag == Drag::MaybeClick && myPressButton == Qt::LeftButton && myMoved && !myPlanePick &&
       !(mySketch && mySketch->active())) {
     // A left drag (off any handle, outside a sketch): a selection box.
@@ -2843,6 +2899,12 @@ void Viewport::mouseReleaseEvent(QMouseEvent* e) {
     if (h >= 0 && h < int(myHandles.size())) emit handleDragged(h, myHandles[std::size_t(h)].value, true);
     refreshCursor();
     update();
+    return;
+  }
+  if (was == Drag::Part) {
+    myDrag = Drag::None;
+    if (myPartEnd) myPartEnd(e->position());
+    refreshCursor();
     return;
   }
   if (was == Drag::Orbit || was == Drag::Pan) {

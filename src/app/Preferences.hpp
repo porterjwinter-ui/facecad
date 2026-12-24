@@ -44,8 +44,12 @@ struct Preferences {
   bool        resultWhileSketching = false;
   bool        laterStepsFaint = false;
   // A rebuild expected to be slow runs on a worker thread and the window
-  // stays alive meanwhile (Build.hpp; Settings > Background Build).
-  bool        backgroundBuild = true;
+  // stays alive meanwhile (Build.hpp; Settings > Background Build). OFF
+  // unless switched on: it froze a real session once and is not yet proven
+  // (a run with FACECAD_BUILD_ALWAYS_THREADED=1, which is how it is tested,
+  // starts with it on).
+  static bool backgroundBuildDefault();
+  bool        backgroundBuild = backgroundBuildDefault();
 
   // --- navigation ---------------------------------------------------------------
   enum Nav { Fusion, SolidWorks, Blender };

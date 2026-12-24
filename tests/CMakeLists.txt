@@ -87,6 +87,15 @@ if(TARGET facecad)
   else()
     set_tests_properties(pathdata PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   endif()
+
+  # The plugin runner: manifests, kept values, and running a plugin on a file.
+  add_executable(test_plugins test_plugins.cpp ${CMAKE_SOURCE_DIR}/src/app/Plugins.cpp)
+  target_include_directories(test_plugins PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+  target_link_libraries(test_plugins PRIVATE Qt6::Core)
+  add_test(NAME plugins COMMAND test_plugins)
+  if(FACECAD_LOCAL)
+    set_tests_properties(plugins PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=${LOCAL_PREFIX}/lib64")
+  endif()
 endif()
 
 add_executable(test_document test_document.cpp)

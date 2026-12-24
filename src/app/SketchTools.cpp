@@ -17,6 +17,7 @@
 #include <TopoDS.hxx>
 #include <TopExp_Explorer.hxx>
 #include "SketchSession.hpp"
+#include "AutoConstrain.hpp"
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -1925,7 +1926,7 @@ bool SketchSession::isSelected(EntityId id) const {
   return std::find(mySelection.begin(), mySelection.end(), id) != mySelection.end();
 }
 
-EntityId SketchSession::entityAt(double u, double v) const {
+EntityId SketchSession::entityAt(double u, double v, const std::function<bool(EntityId)>& ok) const {
   if (!myActive) return 0;
   // Nearest entity by distance to the CURVE, not to its handles: you select a
   // line by clicking the line.
@@ -1944,7 +1945,7 @@ EntityId SketchSession::entityAt(double u, double v) const {
   // to it.
   const EntityId origin = originPoint();
   for (const Entity& e : mySketch->entities()) {
-    if (e.id == origin) continue;
+    if (e.id == origin || (ok && !ok(e.id))) continue;
     double d = 1e30;
     if (e.type == GeomType::Line) {
       double ax, ay, bx, by;
@@ -2220,27 +2221,141 @@ int SketchSession::picksFor(SketchTool t) {
   }
 }
 
+std::vector<SketchSession::PickRef> SketchSession::picks() const {
+  std::vector<PickRef> out(myPointSel.begin(), myPointSel.end());
+  for (EntityId id : mySelection) out.emplace_back(id, -1);
+  return out;
+}
+
+bool SketchSession::takesPoint(SketchTool t) {
+  return t == SketchTool::ConCoincident || t == SketchTool::ConMidpoint || t == SketchTool::ConSymmetry ||
+         t == SketchTool::ConFix;
+}
+
+bool SketchSession::pickFits(SketchTool t, const std::vector<PickRef>& have, const PickRef& pick) const {
+  // P a point, L a line, C a circle or an arc, E an ellipse, B a spline, T text.
+  auto kindOf = [&](const PickRef& k) {
+    const Entity* e = mySketch ? mySketch->entity(k.first) : nullptr;
+    if (!e) return '?';
+    if (k.second >= 0) return 'P';
+    switch (e->type) {
+      case GeomType::Point:   return 'P';
+      case GeomType::Line:    return 'L';
+      case GeomType::Circle:
+      case GeomType::Arc:     return 'C';
+      case GeomType::Ellipse: return 'E';
+      case GeomType::BSpline: return 'B';
+      case GeomType::Text:    return 'T';
+    }
+    return '?';
+  };
+  if (std::find(have.begin(), have.end(), pick) != have.end()) return false;
+  const char k = kindOf(pick), first = have.empty() ? 0 : kindOf(have.front());
+  const std::size_t n = have.size();
+  if (k == '?') return false;
+  switch (t) {
+    case SketchTool::ConFix:           return true;
+    case SketchTool::ConHorizVert:     return k == 'L';
+    case SketchTool::ConEqual:         return (k == 'L' || k == 'C') && (!first || k == first);
+    case SketchTool::ConParallel:
+    case SketchTool::ConPerpendicular:
+    case SketchTool::ConCollinear:     return n < 2 && k == 'L';
+    case SketchTool::ConTangent:
+      return n < 2 && (k == 'L' || k == 'C' || k == 'E' || k == 'B') && !(first == 'L' && k == 'L');
+    case SketchTool::ConConcentric: {
+      if (n >= 2) return false;
+      // Round things, by the rim or by the centre.
+      const Entity* e = mySketch->entity(pick.first);
+      const bool round = e->type == GeomType::Circle || e->type == GeomType::Arc || e->type == GeomType::Ellipse;
+      return round && (pick.second < 0 || pick.second == 2) && (n == 0 || have.front().first != pick.first);
+    }
+    case SketchTool::ConCoincident:    return n < 2 && (k == 'P' || k == 'L' || k == 'C' || k == 'B');
+    case SketchTool::ConMidpoint:      return n < 2 && (k == 'P' || k == 'L') && k != first;
+    case SketchTool::ConSymmetry:
+      // Two of a kind, then the line between them.
+      if (n == 2) return k == 'L';
+      return n < 2 && (k == 'P' || k == 'L' || k == 'C') && (!first || k == first);
+    default:                           return true;
+  }
+}
+
+bool SketchSession::constraintSuits(SketchTool t) const {
+  std::vector<PickRef> have;
+  for (const PickRef& k : picks()) {
+    if (!pickFits(t, have, k)) return false;
+    have.push_back(k);
+  }
+  return true;
+}
+
+bool SketchSession::constraintPickAt(double u, double v, EntityId& id, int& part) const {
+  if (!mySketch || !isConstraintTool(myTool)) return false;
+  const auto have = picks();
+  EntityId pid = 0; int pp = 0;
+  if (pointAtCursor(u, v, pid, pp)) {
+    // A sketch point is an entity of its own, and is picked as one.
+    const Entity* e = mySketch->entity(pid);
+    const bool whole = e && e->type == GeomType::Point;
+    if (pickFits(myTool, have, {pid, whole ? -1 : pp})) { id = pid; part = pp; return true; }
+  }
+  const EntityId curve = entityAt(u, v, [&](EntityId e) { return pickFits(myTool, have, {e, -1}); });
+  if (!curve) return false;
+  id = curve; part = -1;
+  return true;
+}
+
+bool SketchSession::pickable(EntityId id) const {
+  if (!isConstraintTool(myTool) || isSelected(id)) return true;
+  const auto have = picks();
+  if (pickFits(myTool, have, {id, -1})) return true;
+  for (const PickRef& k : myPointSel) if (k.first == id) return true;
+  // By one of its points, then.
+  const Entity* e = mySketch ? mySketch->entity(id) : nullptr;
+  return e && e->type != GeomType::Point && e->type != GeomType::Text &&
+         pickFits(myTool, have, {id, e->type == GeomType::Circle || e->type == GeomType::Ellipse ? 2 : 0});
+}
+
 bool SketchSession::constraintButton(SketchTool t) {
   if (!myActive) return false;
-  if (!mySelection.empty() || !myPointSel.empty()) {
+  myConflict = {};
+  const bool had = !mySelection.empty() || !myPointSel.empty();
+  if (had && constraintSuits(t) && int(mySelection.size() + myPointSel.size()) >= picksFor(t)) {
+    // What is selected has it at once, and it is the tool for the next ones.
     const bool ok = applyConstraintTool(t);
-    // Applied from a selection while a constraint is the tool: start clean
-    // for the next one.
-    if (isConstraintTool(myTool)) { mySelection.clear(); myPointSel.clear(); }
+    mySelection.clear(); myPointSel.clear();
+    const Conflict refused = myConflict;
+    const SketchTool back = beforeConstraint();
+    setTool(t);
+    myReturn = back;
+    myConflict = refused;
     emit changed();
     return ok;
   }
-  if (myTool == t) {                 // pressed again: put it down
-    setTool(SketchTool::Select);
+  // What is selected is the first of its picks where it can be, and is let go
+  // where it cannot: the constraint was asked for, so it is what happens next.
+  if (had && !constraintSuits(t)) { mySelection.clear(); myPointSel.clear(); }
+  const SketchTool from = beforeConstraint();
+  if (myTool == t && !had) {         // pressed again: put it down
+    setTool(from);
     emit message("Select");
     return false;
   }
   setTool(t);
-  const int n = picksFor(t);
-  emit message(t == SketchTool::ConSymmetry ? "Pick two, then the line"
-               : n == 1                     ? "Pick one"
-                                            : "Pick two");
+  myReturn = from;
+  const int left = picksFor(t) - int(mySelection.size() + myPointSel.size());
+  emit message(left < picksFor(t)           ? QString("%1 more").arg(left)
+               : t == SketchTool::ConSymmetry ? QString("Pick two, then the line")
+               : left == 1                    ? QString("Pick one")
+                                              : QString("Pick two"));
+  emit changed();
   return true;
+}
+
+// The tool Escape goes back to out of a constraint. (Fillet and Offset have a
+// window of their own, which has closed by then.)
+SketchTool SketchSession::beforeConstraint() const {
+  const SketchTool from = isConstraintTool(myTool) ? myReturn : myTool;
+  return from == SketchTool::SketchFillet || from == SketchTool::Offset ? SketchTool::Select : from;
 }
 
 bool SketchSession::applyConstraintTool(SketchTool t) {
@@ -2249,7 +2364,67 @@ bool SketchSession::applyConstraintTool(SketchTool t) {
     emit message("Select geometry first");
     return false;
   }
-  markUndo();
+  // All of it or none of it: some constraints are made of two (Fix, Collinear),
+  // and one that is refused must leave neither half of itself behind nor a
+  // step in the undo list that undoes nothing.
+  myConflict = {};
+  const auto before = mySketch->captureState();
+  std::vector<ConstraintId> blame;
+  const bool ok = tryConstraint(t, blame);
+  if (ok) {
+    pushUndo(before);
+  } else {
+    mySketch->restoreState(before);
+    myDiag = mySketch->solve();
+    if (!blame.empty()) myConflict = {t, mySelection, myPointSel, blame, {}};
+  }
+  resolveState();
+  emit changed();
+  return ok;
+}
+
+void SketchSession::clearConflict() {
+  if (!myConflict.on()) return;
+  myConflict = {};
+  myShowConstraint = 0;
+  emit message("Cancelled");
+  emit changed();
+}
+
+bool SketchSession::replaceConflict(ConstraintId id) {
+  if (!myActive || !blamed(id)) return false;
+  Conflict c = myConflict;
+  c.dropped.push_back(id);
+  const auto selection = mySelection;
+  const auto points = myPointSel;
+  const auto before = mySketch->captureState();
+  mySelection = c.curves;
+  myPointSel = c.points;
+  for (ConstraintId gone : c.dropped) dropConstraint(gone);
+  mySketch->solve();
+  c.blame.clear();
+  const bool ok = tryConstraint(c.tool, c.blame);
+  mySelection = selection;
+  myPointSel = points;
+  myShowConstraint = 0;
+  if (ok) {
+    pushUndo(before);
+    emit message("Replaced");
+  } else {
+    // Something else as well: asked about in its turn, with nothing changed yet.
+    mySketch->restoreState(before);
+    myDiag = mySketch->solve();
+    myConflict = c.blame.empty() ? Conflict{} : c;
+  }
+  resolveState();
+  return ok;
+}
+
+bool SketchSession::tryConstraint(SketchTool t, std::vector<ConstraintId>& blame) {
+  std::vector<ConstraintId> had;
+  for (const auto& c : mySketch->constraints()) had.push_back(c.id);
+  const auto sizes = autoc::sizesOf(*mySketch);
+  auto isOld = [&](ConstraintId id) { return std::find(had.begin(), had.end(), id) != had.end(); };
   // What it is between: the points picked as points, then the curves (and
   // sketch points) picked whole. `P[i]` is which point of S[i] was picked,
   // -1 for the whole thing.
@@ -2379,8 +2554,28 @@ bool SketchSession::applyConstraintTool(SketchTool t) {
       break;
     case SketchTool::ConSymmetry:
       if (!need(3, "Symmetry")) return false;
-      made = sk->constrain(ConstraintType::Symmetric, {S[0], S[1], S[2]},
-                           {std::max(P[0], 0), std::max(P[1], 0), 0});
+      if (P[0] < 0 && P[1] < 0 && typeOf(S[0]) == GeomType::Line && typeOf(S[1]) == GeomType::Line) {
+        // Two lines: both ends of each, paired the way they are drawn -- the
+        // end nearest to where the first one's start would be reflected.
+        double ax, ay, bx, by, x, y, x0, y0, x1, y1;
+        if (!sk->lineOf(S[2], ax, ay, bx, by) || !sk->pointAt(S[0], 0, x, y) ||
+            !sk->pointAt(S[1], 0, x0, y0) || !sk->pointAt(S[1], 1, x1, y1)) return false;
+        const double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+        if (l2 < 1e-18) return false;
+        const double f = ((x - ax) * dx + (y - ay) * dy) / l2;
+        const double rx = 2 * (ax + f * dx) - x, ry = 2 * (ay + f * dy) - y;
+        const int q = std::hypot(rx - x0, ry - y0) <= std::hypot(rx - x1, ry - y1) ? 0 : 1;
+        sk->constrain(ConstraintType::Symmetric, {S[0], S[1], S[2]}, {0, q, 0});
+        made = sk->constrain(ConstraintType::Symmetric, {S[0], S[1], S[2]}, {1, 1 - q, 0});
+        break;
+      }
+      {
+        // A circle or an arc by its centre.
+        auto partOf = [&](std::size_t i) {
+          return P[i] >= 0 ? P[i] : typeOf(S[i]) == GeomType::Circle || typeOf(S[i]) == GeomType::Arc ? 2 : 0;
+        };
+        made = sk->constrain(ConstraintType::Symmetric, {S[0], S[1], S[2]}, {partOf(0), partOf(1), 0});
+      }
       break;
     case SketchTool::ConFix: {
       // Pin every selected entity's defining point where it sits. The pair of
@@ -2417,52 +2612,52 @@ bool SketchSession::applyConstraintTool(SketchTool t) {
     emit message("Cannot apply here");
     return false;
   }
+  std::vector<ConstraintId> own;
+  for (const auto& c : mySketch->constraints()) if (!isOld(c.id)) own.push_back(c.id);
   // Made, but with nothing behind it: the solver has no form for that pairing
   // (a point on an ellipse, two splines made equal). Kept, it would be listed
   // as a constraint and hold nothing.
-  if (!mySketch->enforced(made)) {
-    mySketch->removeConstraint(made);
-    emit message("Cannot apply here");
-    return false;
-  }
-  myDiag = mySketch->solve();
-
+  for (ConstraintId id : own)
+    if (!mySketch->enforced(id)) { emit message("Cannot apply here"); return false; }
   // FAILED and CONFLICTING are the same situation from the user's side and are
-  // handled together.
-  //
-  // Failed used to fall through as success. Sketch's transaction restores the
-  // geometry bit-for-bit when a solve fails, so keeping the constraint left the
-  // sketch looking untouched while carrying a constraint it did not satisfy:
-  // the canvas showed two lines that were not parallel, the constraint list
-  // said they were, and nothing looked wrong. It reported success and moved
-  // nothing for exactly that reason.
-  if (myDiag.status == fc::sketch::SolveStatus::Failed ||
-      myDiag.status == fc::sketch::SolveStatus::Conflicting) {
-    // NAME the constraints it fought with. This is the whole point of having
-    // minimalConflict: Autodesk's own documentation says that by the time
-    // Fusion recognises an overconstrained state "there is no way to trace it
-    // back to exactly which constraints contributed", so the user is told only
-    // that something is wrong. Here it costs O(k log(n/k)) solves to say
-    // exactly which dimension is in the way -- and "conflicts with d3, d4" is
-    // actionable where "unsolvable" is not.
-    const auto blame = mySketch->minimalConflict(made);
-    mySketch->removeConstraint(made);
+  // handled together: a solve that fails puts the geometry back, so a
+  // constraint kept after one would be listed and not be true.
+  // Nor is one that is met by squashing something to a point.
+  auto solves = [&] {
     myDiag = mySketch->solve();
-    QString names;
-    for (auto id : blame)
-      if (const auto* c = mySketch->constraint(id))
-        names += (names.isEmpty() ? "" : ", ")
-               + QString::fromStdString(c->name.empty() ? "a constraint" : c->name);
-    emit message(names.isEmpty()
-                   ? "Cannot apply here"
-                   : QString("Refused: conflicts with %1").arg(names));
-    resolveState();
-    emit changed();
-    return false;
+    return myDiag.status != fc::sketch::SolveStatus::Failed && myDiag.status != fc::sketch::SolveStatus::Conflicting &&
+           !autoc::squashed(*mySketch, sizes);
+  };
+  const auto home = mySketch->captureParams();
+  if (solves()) return true;
+  // Two lines exactly square, asked to be parallel (or the other way about):
+  // turning either way is as good as the other, and the solver, which only
+  // follows a slope, stands still on the top of it. So one of them is turned to
+  // where it is wanted first, about its middle and at its own length -- the one
+  // picked last if it can be, since the first is what it is to be made like.
+  if (t == SketchTool::ConParallel || t == SketchTool::ConPerpendicular || t == SketchTool::ConCollinear) {
+    for (const std::size_t i : {std::size_t(1), std::size_t(0)}) {
+      mySketch->restoreParams(home);
+      double x1, y1, x2, y2, u1, v1, u2, v2;
+      if (!mySketch->lineOf(S[i], x1, y1, x2, y2) || !mySketch->lineOf(S[1 - i], u1, v1, u2, v2)) continue;
+      double turn = std::atan2(v2 - v1, u2 - u1) - std::atan2(y2 - y1, x2 - x1) + (t == SketchTool::ConPerpendicular ? M_PI / 2 : 0);
+      turn = std::remainder(turn, M_PI);          // whichever way round is nearer
+      mySketch->transformEntities({S[i]}, (x1 + x2) / 2, (y1 + y2) / 2, turn, 1, 0, 0);
+      if (solves()) return true;
+    }
+    mySketch->restoreParams(home);
   }
-  resolveState();
-  emit changed();
-  return true;
+
+  // NAME the constraints it fought with, so that one of them can be given up
+  // for it: "d3 is in the way" can be acted on where "unsolvable" cannot.
+  for (ConstraintId other : autoc::inTheWay(*mySketch, own)) {
+    const ConstraintId twin = pinTwin(other);
+    if (!twin || std::find(blame.begin(), blame.end(), twin) == blame.end()) blame.push_back(other);
+  }
+  QStringList names;
+  for (ConstraintId id : blame) names << constraintKind(id);
+  emit message(names.isEmpty() ? QString("Cannot apply here") : "In the way: " + names.join(", "));
+  return false;
 }
 
 
@@ -2470,7 +2665,12 @@ bool SketchSession::applyConstraintTool(SketchTool t) {
 
 void SketchSession::markUndo() {
   if (!myActive || !mySketch) return;
-  myUndo.push_back(mySketch->captureState());
+  pushUndo(mySketch->captureState());
+}
+
+void SketchSession::pushUndo(fc::sketch::Sketch::State state) {
+  myConflict = {};           // the sketch it was about has moved on
+  myUndo.push_back(std::move(state));
   // A new edit invalidates the redo branch, as everywhere else.
   myRedo.clear();
   // Bounded, so a long session cannot grow without limit. Fifty steps is well
@@ -2510,6 +2710,7 @@ bool SketchSession::undo() {
     emit message("Nothing to undo");
     return false;
   }
+  myConflict = {};
   myRedo.push_back(mySketch->captureState());
   mySketch->restoreState(myUndo.back());
   myUndo.pop_back();
@@ -2535,6 +2736,7 @@ bool SketchSession::redo() {
     emit message("Nothing to redo");
     return false;
   }
+  myConflict = {};
   myUndo.push_back(mySketch->captureState());
   mySketch->restoreState(myRedo.back());
   myRedo.pop_back();
@@ -2701,30 +2903,81 @@ bool SketchSession::constraintTouches(EntityId e) const {
   return c && std::find(c->operands.begin(), c->operands.end(), e) != c->operands.end();
 }
 
-QString SketchSession::describeConstraint(fc::sketch::ConstraintId id) const {
+QString SketchSession::constraintKind(fc::sketch::ConstraintId id) const {
   const fc::sketch::Constraint* c = mySketch ? mySketch->constraint(id) : nullptr;
   if (!c) return QString();
   using CT = ConstraintType;
-  QString what;
   switch (c->type) {
-    case CT::Horizontal:    what = "Horizontal"; break;
-    case CT::Vertical:      what = "Vertical"; break;
-    case CT::Parallel:      what = "Parallel"; break;
-    case CT::Perpendicular: what = "Perpendicular"; break;
-    case CT::Tangent:       what = "Tangent"; break;
-    case CT::Equal:         what = "Equal"; break;
-    case CT::Coincident:    what = "Coincident"; break;
-    case CT::PointOnObject: what = "Point on curve"; break;
-    case CT::Symmetric:     what = "Symmetry"; break;
-    case CT::Midpoint:      what = "Midpoint"; break;
+    case CT::Horizontal:    return "Horizontal";
+    case CT::Vertical:      return "Vertical";
+    case CT::Parallel:      return "Parallel";
+    case CT::Perpendicular: return "Perpendicular";
+    case CT::Tangent:       return "Tangent";
+    case CT::Equal:         return "Equal";
+    case CT::Coincident:    return "Coincident";
+    case CT::PointOnObject: return "Point on curve";
+    case CT::Symmetric:     return "Symmetry";
+    case CT::Midpoint:      return "Midpoint";
+    case CT::Curvature:     return "Curvature";
     case CT::CoordinateX:
-    case CT::CoordinateY:   what = "Fix"; break;
-    case CT::Offset:
-      // Pairs, not a list of everything it touches.
-      return QString("Offset: %1 curve%2 held to what %3 offset from").arg(c->operands.size() / 2)
-          .arg(c->operands.size() / 2 == 1 ? "" : "s").arg(c->operands.size() / 2 == 1 ? "it was" : "they were");
-    default:                what = "Constraint"; break;
+    case CT::CoordinateY:   return "Fix";
+    default:                return c->name.empty() ? QString("Constraint") : QString::fromStdString(c->name);
   }
+}
+
+QString SketchSession::constraintRow(fc::sketch::ConstraintId id, EntityId on) const {
+  const fc::sketch::Constraint* c = mySketch ? mySketch->constraint(id) : nullptr;
+  if (!c) return QString();
+  const bool pin = c->type == ConstraintType::CoordinateX || c->type == ConstraintType::CoordinateY;
+  if (c->isDimension() && !pin) return dimensionLabel(id);
+  QStringList with;
+  for (EntityId e : c->operands)
+    if (const Entity* en = mySketch->entity(e); en && e != on && !with.contains(QString::fromStdString(en->name)))
+      with << QString::fromStdString(en->name);
+  return with.isEmpty() ? constraintKind(id) : constraintKind(id) + "  " + with.join(", ");
+}
+
+std::vector<fc::sketch::ConstraintId> SketchSession::constraintsOn(EntityId id, int part) const {
+  std::vector<ConstraintId> out;
+  if (!mySketch) return out;
+  for (const auto& c : mySketch->constraints()) {
+    bool on = false;
+    for (std::size_t i = 0; i < c.operands.size(); ++i)
+      if (c.operands[i] == id && (part < 0 || (i < c.operandPart.size() && c.operandPart[i] == part))) on = true;
+    if (!on) continue;
+    const ConstraintId twin = pinTwin(c.id);
+    if (twin && std::find(out.begin(), out.end(), twin) != out.end()) continue;
+    // A size that is only on offer beside what was just drawn is not one yet.
+    if (std::find(myEditorDims.begin(), myEditorDims.end(), c.id) != myEditorDims.end()) continue;
+    out.push_back(c.id);
+  }
+  return out;
+}
+
+fc::sketch::ConstraintId SketchSession::pinTwin(fc::sketch::ConstraintId id) const {
+  const fc::sketch::Constraint* c = mySketch ? mySketch->constraint(id) : nullptr;
+  if (!c || (c->type != ConstraintType::CoordinateX && c->type != ConstraintType::CoordinateY)) return 0;
+  const ConstraintType other = c->type == ConstraintType::CoordinateX ? ConstraintType::CoordinateY : ConstraintType::CoordinateX;
+  for (const auto& o : mySketch->constraints())
+    if (o.type == other && o.operands == c->operands && o.operandPart == c->operandPart) return o.id;
+  return 0;
+}
+
+void SketchSession::dropConstraint(fc::sketch::ConstraintId id) {
+  // (Both halves of a Fix: half of one still held the point one way.)
+  const ConstraintId twin = pinTwin(id);
+  mySketch->removeConstraint(id);
+  if (twin) mySketch->removeConstraint(twin);
+}
+
+QString SketchSession::describeConstraint(fc::sketch::ConstraintId id) const {
+  const fc::sketch::Constraint* c = mySketch ? mySketch->constraint(id) : nullptr;
+  if (!c) return QString();
+  if (c->type == ConstraintType::Offset)
+    // Pairs, not a list of everything it touches.
+    return QString("Offset: %1 curve%2 held to what %3 offset from").arg(c->operands.size() / 2)
+        .arg(c->operands.size() / 2 == 1 ? "" : "s").arg(c->operands.size() / 2 == 1 ? "it was" : "they were");
+  const QString what = constraintKind(id);
   QStringList of;
   for (EntityId e : c->operands) {
     const Entity* en = mySketch->entity(e);
@@ -2752,11 +3005,11 @@ bool SketchSession::deleteConstraint(fc::sketch::ConstraintId id) {
   if (!myActive || !mySketch) return false;
   const fc::sketch::Constraint* c = mySketch->constraint(id);
   if (!c) return false;
-  const QString name = QString::fromStdString(
-      c->name.empty() ? std::string("constraint") : c->name);
+  const QString name = constraintKind(id);
   markUndo();
-  mySketch->removeConstraint(id);
-  if (mySelConstraint == id) mySelConstraint = 0;
+  dropConstraint(id);
+  if (!mySketch->constraint(mySelConstraint)) mySelConstraint = 0;
+  myShowConstraint = 0;
   myDiag = mySketch->solve();
   resolveState();
   emit message(QString("Removed %1 · %2 free")

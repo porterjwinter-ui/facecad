@@ -7,6 +7,7 @@
 #include "Preferences.hpp"
 #include "SelfTest.hpp"
 #include "Theme.hpp"
+#include "ai/Mcp.hpp"
 
 #include <QApplication>
 #include <clocale>
@@ -20,6 +21,12 @@ void registerMoreIcons();
 void registerLineIcons();
 
 int main(int argc, char** argv) {
+  // Started by an AI's own program to reach the window that is open: a pipe,
+  // with no window and nothing of the rest of this.
+  if (argc == 3 && std::string(argv[1]) == "--mcp") {
+    QCoreApplication pipe(argc, argv);
+    return ai::relay(QString::fromLocal8Bit(argv[2]));
+  }
   // OCCT here is a GLX build, so the window must be an X window (XWayland on a
   // Wayland desktop) and Qt must make its GL context through GLX.
 #if defined(__linux__)
@@ -30,10 +37,24 @@ int main(int argc, char** argv) {
   // window system and one way to an OpenGL context -- WGL, NSOpenGL -- which
   // is the one their OCCT is built for and the one Qt uses unasked.)
 
+#if defined(__APPLE__)
+  // Opened from the Finder a program is given only the system's own folders to
+  // find others in. An AI's program, and what it runs, are in these.
+  QByteArray path = qgetenv("PATH");
+  for (const QByteArray& in : {QByteArray("/opt/homebrew/bin"), QByteArray("/usr/local/bin"), qgetenv("HOME") + "/.local/bin"})
+    if (!(":" + path + ":").contains(":" + in + ":")) path += ":" + in;
+  qputenv("PATH", path);
+#endif
+
   QSurfaceFormat fmt;
   fmt.setDepthBufferSize(24);
   fmt.setStencilBufferSize(8);
+#if !defined(__APPLE__)
   fmt.setSamples(4);
+#endif
+  // (On macOS not for the window as a whole, which only puts together what is
+  // drawn already: the software OpenGL of a Mac without a graphics card stops
+  // the program over it. The canvas and the cards ask for it themselves.)
   fmt.setProfile(QSurfaceFormat::CompatibilityProfile);
   QSurfaceFormat::setDefaultFormat(fmt);
   QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
@@ -72,6 +93,14 @@ int main(int argc, char** argv) {
   theme::apply(app);
   registerMoreIcons();
   registerLineIcons();     // last: the line set is the one that is shown
+#if defined(__APPLE__)
+  // Menus there leave icons out unless told. (The app's own is in its bundle.)
+  QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
+#else
+  QIcon mark;
+  for (int px : {16, 24, 32, 48, 64, 128, 256}) mark.addPixmap(icons::appMark(px));
+  app.setWindowIcon(mark);
+#endif
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -99,6 +128,8 @@ int main(int argc, char** argv) {
       p.end();
       return sheet.save(QString::fromLocal8Bit(argv[i + 1])) ? 0 : 1;
     }
+    if (arg == "--mark" && i + 1 < argc)      // the picture facecad.icns is made from
+      return icons::appMark(1024, 0.1).save(QString::fromLocal8Bit(argv[i + 1])) ? 0 : 1;
     if (arg == "--selftest") {
       const int failed = selfTest() ? 1 : 0;
       // The run's own temporary folder goes with it.
@@ -107,7 +138,7 @@ int main(int argc, char** argv) {
     }
     if (arg == "--shot" && i + 1 < argc) return selfShot(argv[i + 1]);
     if (arg == "--help") {
-      std::printf("facecad [file.fcad]\n"
+      std::printf("facecad [design.facecad]\n"
                   "  --selftest      run the end-to-end test of the whole workflow\n"
                   "  --shot DIR      write pictures of the main screens into DIR\n");
       return 0;

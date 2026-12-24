@@ -477,7 +477,10 @@ FeatureId Document::addCylinderAlong(const gp_Pnt& base, const gp_Dir& along,
 // delete-and-redo.
 FeatureId Document::finishPrimitive(FeatureId prim, int op) {
   switch (op) {
-    case 1: addFuse(prim); break;
+    // Join, with nothing yet to join to, is just the solid: a step that fuses
+    // it with nothing is clutter in the timeline, and deleting it changed
+    // nothing.
+    case 1: if (!myBody.isNull()) addFuse(prim); break;
     case 2: addCut(prim);  break;
     case 3: addIntersect(prim); break;
     default: break;                 // 0 == new body
@@ -2370,6 +2373,44 @@ RecomputeReport Document::recomputeFrom(bool rebaseline) {
             continue;
           }
           build.push_back(i);
+        }
+
+        // A letter taken together with what it stands in -- or the middle of
+        // an O with its O -- is one region with that hole filled in, not two
+        // prisms set wall to wall and joined: a word on a disc was eleven
+        // prisms and ten joins, each of them the slow kind (every wall of one
+        // lying on a wall of the next), and took seconds. Straight sides
+        // only: thin walls and leaning sides are each region's own.
+        if (build.size() > 1 && po.thin == 0.0 && std::fabs(po.taper) < 1e-12) {
+          auto edgesOf = [](const TopoDS_Wire& w) {
+            TopTools_IndexedMapOfShape edges;
+            TopExp::MapShapes(w, TopAbs_EDGE, edges);
+            return std::size_t(edges.Extent());
+          };
+          for (bool again = true; again;) {
+            again = false;
+            for (std::size_t bi = 0; bi < build.size() && !again; ++bi) {
+              const Profile& in = profs[std::size_t(build[bi])];
+              if (!in.inner.empty()) continue;         // its own holes are not all filled yet
+              for (std::size_t ai = 0; ai < build.size() && !again; ++ai) {
+                if (ai == bi) continue;
+                Profile& host = profs[std::size_t(build[ai])];
+                if (in.textOwner == 0 && host.textOwner == 0) continue;   // letters and their middles only
+                std::size_t owner = 0;
+                for (std::size_t h = 0; h < host.inner.size(); ++h) {
+                  const std::size_t count = edgesOf(host.inner[h]);
+                  if (!host.inner[h].IsSame(in.wire)) { owner += count; continue; }
+                  host.inner.erase(host.inner.begin() + std::ptrdiff_t(h));
+                  if (owner + count <= host.innerOwners.size())
+                    host.innerOwners.erase(host.innerOwners.begin() + std::ptrdiff_t(owner),
+                                           host.innerOwners.begin() + std::ptrdiff_t(owner + count));
+                  build.erase(build.begin() + std::ptrdiff_t(bi));
+                  again = true;
+                  break;
+                }
+              }
+            }
+          }
         }
 
         // Each way from the plane. With straight sides, both ways is one

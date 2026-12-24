@@ -253,6 +253,9 @@ void SketchSession::setTool(SketchTool t) {
   if (myTool == t) return;
   if (myValues->isOpen()) closeFields(true);
   myTool = t;
+  myReturn = SketchTool::Select;
+  myConflict = {};
+  clearHints();
   myPts.clear();
   myDimPicks.clear();
   myHasStart = false;
@@ -376,26 +379,23 @@ bool SketchSession::snapPoint(double& u, double& v) const {
 
 // ------------------------------------------------------------- the origin
 
-fc::sketch::EntityId SketchSession::originPoint() const {
-  if (!mySketch) return 0;
-  for (const Entity& e : mySketch->entities())
+fc::sketch::EntityId originEntity(fc::sketch::Sketch& s, bool make) {
+  for (const Entity& e : s.entities())
     if (e.type == GeomType::Point && e.projected == "origin") return e.id;
-  return 0;
-}
-
-fc::sketch::EntityId SketchSession::ensureOrigin() {
-  if (!mySketch) return 0;
-  if (const EntityId have = originPoint()) return have;
+  if (!make) return 0;
   // A point at (0, 0) that is where it is: marked as coming from outside the
   // drawing, which is what keeps the solver's hands off it and counts it as
   // fixed. Whatever is constrained to it comes to the origin; it never goes
   // to them.
-  const EntityId id = mySketch->addPoint(0, 0);
-  mySketch->setConstruction(id, true);
-  mySketch->setProjected(id, "origin");
-  mySketch->setEntityName(id, "Origin");
+  const EntityId id = s.addPoint(0, 0);
+  s.setConstruction(id, true);
+  s.setProjected(id, "origin");
+  s.setEntityName(id, "Origin");
   return id;
 }
+
+fc::sketch::EntityId SketchSession::originPoint() const { return mySketch ? originEntity(*mySketch, false) : 0; }
+fc::sketch::EntityId SketchSession::ensureOrigin() { return mySketch ? originEntity(*mySketch, true) : 0; }
 
 bool SketchSession::heldAtOrigin(EntityId id, int part) const {
   if (!mySketch) return false;
@@ -441,13 +441,21 @@ bool SketchSession::onBareOrigin(double u, double v) const {
 void SketchSession::setHoverAt(double u, double v) {
   if (!myActive) return;
   EntityId pid = 0; int part = 0;
-  const bool onPoint = pointAtCursor(u, v, pid, part);
+  bool onPoint = pointAtCursor(u, v, pid, part);
   // On the origin, with no point of the drawing there: it lights, to say a
   // click will take it. (Once it has been picked it is a point of the
   // sketch, and lights as points do.) With Select it is the origin that the
   // click takes, so a line running through it does not light as well.
-  const bool onOrigin = !onPoint && std::hypot(u, v) < snapTol();
-  const EntityId h = onPoint || (onOrigin && myTool == SketchTool::Select) ? 0 : entityAt(u, v);
+  const bool onOrigin = !onPoint && std::hypot(u, v) < snapTol() &&
+                        (!isConstraintTool(myTool) || takesPoint(myTool));
+  EntityId h = onPoint || (onOrigin && myTool == SketchTool::Select) ? 0 : entityAt(u, v);
+  if (isConstraintTool(myTool) && !onOrigin) {
+    // Only what the constraint can take lights up.
+    const bool hit = constraintPickAt(u, v, pid, part);
+    onPoint = hit && part >= 0;
+    h = hit && part < 0 ? pid : 0;
+  }
+  if (!onPoint) pid = 0;
   if (onOrigin != myHoverOrigin) { myHoverOrigin = onOrigin; emit changed(); }
   if (h == myHover && pid == myHoverPoint && (!pid || part == myHoverPart)) return;
   myHover = h;
@@ -456,7 +464,7 @@ void SketchSession::setHoverAt(double u, double v) {
   emit changed();
 }
 
-void SketchSession::pointerMoved(double u, double v, bool) {
+void SketchSession::pointerMoved(double u, double v, bool ctrl) {
   if (!myActive) return;
   myCurU = u; myCurV = v;
   if (myTriad && myTriadPart && myButtonDown) {
@@ -546,11 +554,14 @@ void SketchSession::pointerMoved(double u, double v, bool) {
     emit changed();
     return;
   }
+  updateHints(ctrl);
   if (myHasStart || myBoxLive) emit changed();
 }
 
 void SketchSession::pointerPressed(double u, double v, bool ctrl, bool shift) {
   if (!myActive) return;
+  myConflict = {};               // a press is an answer: the refused one is let go
+  clearHints();
   myButtonDown = true;
   myPressU = u; myPressV = v;
   myCurU = u; myCurV = v;
@@ -583,7 +594,7 @@ void SketchSession::pointerPressed(double u, double v, bool ctrl, bool shift) {
   // (With Select it is made on the release of a plain click, below: a press
   // there may as well be the start of a box, and must not leave a point
   // behind.)
-  if ((isConstraintTool(myTool) || (myTool == SketchTool::Dimension && myDimPicks.size() < 2)) && onBareOrigin(u, v)) {
+  if ((takesPoint(myTool) || (myTool == SketchTool::Dimension && myDimPicks.size() < 2)) && onBareOrigin(u, v)) {
     ensureOrigin();
     myHoverOrigin = false;
   }
@@ -603,8 +614,10 @@ void SketchSession::pointerPressed(double u, double v, bool ctrl, bool shift) {
     // is between -- a point where there is one under the cursor, else the
     // curve -- and it is applied as soon as there are enough of them. It
     // stays the tool, ready for the next ones, until Escape.
+    // Only what it can take is picked: the rest is not there for it.
     EntityId id = 0; int part = 0;
-    if (pointAtCursor(u, v, id, part)) {
+    if (!constraintPickAt(u, v, id, part)) return;
+    if (part >= 0) {
       originIfThere(id, part);
       const Entity* e = mySketch->entity(id);
       if (e && e->type == GeomType::Point) {
@@ -612,15 +625,14 @@ void SketchSession::pointerPressed(double u, double v, bool ctrl, bool shift) {
       } else if (!isPointSelected(id, part)) {
         myPointSel.emplace_back(id, part);
       }
-    } else if (const EntityId curve = entityAt(u, v)) {
-      if (!isSelected(curve)) mySelection.push_back(curve);
-    } else {
-      return;                                 // empty canvas: nothing picked
+    } else if (!isSelected(id)) {
+      mySelection.push_back(id);
     }
     const int have = int(mySelection.size() + myPointSel.size());
     const int want = picksFor(myTool);
     if (have >= want) {
-      applyConstraintTool(myTool);            // says what it did, or why not
+      applyConstraintTool(myTool);     // says what it did, or why not
+      // It stays the tool, for the next ones. Escape goes back to the one before.
       mySelection.clear(); myPointSel.clear();
     } else {
       emit message(want - have == 1 ? "1 more" : QString("%1 more").arg(want - have));
@@ -1061,8 +1073,10 @@ void SketchSession::finishChain() {
 
 void SketchSession::escape() {
   if (!myActive) return;
+  if (myConflict.on()) { clearConflict(); return; }
   if (myValues->isOpen()) { myValues->pressEscape(); return; }
   if (myTriad) { endMoveTriad(); return; }
+  clearHints();
   // Escape COMMITS a spline rather than discarding it: the points were the
   // whole gesture.
   if (isSplineTool(myTool) && myPts.size() >= 2) { finishChain(); return; }
@@ -1082,9 +1096,54 @@ void SketchSession::escape() {
     return;
   }
   if (myTool != SketchTool::Select) {
-    setTool(SketchTool::Select);
-    emit message("Select");
+    // Out of a constraint: back to the tool before it. Out of that: to none.
+    const SketchTool back = isConstraintTool(myTool) ? myReturn : SketchTool::Select;
+    setTool(back);
+    if (back == SketchTool::Select) emit message("Select");
   }
+}
+
+// ------------------------------------------------- what a click will add
+//
+// Worked out the way the click itself will: the same inference and the same
+// gate. The gate solves, so it is only asked again when what is on offer
+// changes, not at every step of the mouse.
+
+void SketchSession::updateHints(bool ctrl) {
+  const bool line = myTool == SketchTool::Line || myTool == SketchTool::Polyline;
+  const bool circle = myTool == SketchTool::CircleCenterDiameter || myTool == SketchTool::Circle2Point ||
+                      myTool == SketchTool::Circle3Point;
+  const bool arc = myTool == SketchTool::Arc3Point || myTool == SketchTool::ArcCenterPoint;
+  if (ctrl || !myHasStart || !mySketch || !(line || circle || arc)) { clearHints(); return; }
+  const Preview pv = preview();
+  autoc::Draft d;
+  if (line && pv.polyline.size() == 2 &&
+      std::hypot(pv.polyline[1].first - pv.polyline[0].first, pv.polyline[1].second - pv.polyline[0].second) > clickSlop()) {
+    d.type = GeomType::Line;
+    d.at = {pv.polyline[0].first, pv.polyline[0].second, pv.polyline[1].first, pv.polyline[1].second};
+  } else if (circle && !pv.circles.empty() && std::get<2>(pv.circles.front()) > clickSlop()) {
+    d.type = GeomType::Circle;
+    d.at = {std::get<0>(pv.circles.front()), std::get<1>(pv.circles.front()), std::get<2>(pv.circles.front())};
+  } else if (arc && !pv.arcs.empty() && std::get<2>(pv.arcs.front()) > clickSlop()) {
+    d.type = GeomType::Arc;
+    const auto& a = pv.arcs.front();
+    d.at = {std::get<0>(a), std::get<1>(a), std::get<2>(a), std::get<3>(a), std::get<4>(a)};
+  } else {
+    clearHints();
+    return;
+  }
+  const auto cands = autoc::infer(*mySketch, d, 0, snapTol(), kAxisToleranceDeg);
+  std::string key = std::to_string(mySketch->entities().size()) + "/" + std::to_string(mySketch->constraints().size()) +
+                    "/" + std::to_string(mySketch->entities().empty() ? 0 : mySketch->entities().back().id);
+  for (const auto& c : cands) {
+    key += ";" + std::to_string(int(c.type));
+    for (std::size_t i = 0; i < c.ops.size(); ++i) key += "," + std::to_string(c.ops[i]) + ":" + std::to_string(c.parts[i]);
+  }
+  if (key == myHintKey) return;
+  myHintKey = key;
+  myHints.clear();
+  for (const auto& c : autoc::wouldAdd(*mySketch, d, cands))
+    myHints.push_back({int(c.type), c.ops.size() > 1 ? c.ops[1] : EntityId(0)});
 }
 
 // ------------------------------------------------------- geometry commits

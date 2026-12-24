@@ -72,6 +72,9 @@ TopoDS_Shape textShape(const sketch::Sketch& s, sketch::EntityId text,
 // Where a text's baseline starts and which way it runs (radians): by its
 // anchor and angle, or, for a text in a box, wherever sets the letters at the
 // side of the box (or in the middle of it) that its alignment asks for.
+// The fonts a text can be drawn in, by the names they are asked for by. (A
+// name that is not one of these is drawn in a stand-in.)
+std::vector<std::string> textFonts();
 bool textPlace(const sketch::Sketch& s, sketch::EntityId text, double& x, double& y, double& angle);
 // The rectangle the letters fill, corner by corner (bottom left, bottom
 // right, top right, top left as the text reads), in sketch coordinates.

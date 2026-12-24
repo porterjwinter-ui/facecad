@@ -178,6 +178,7 @@ void MainWindow::buildFits() {
     if (myPanel->running() || mySketch->active() || build::busy()) return;
     editFeature(id);
   });
+  buildFitMotion();        // the motion drawn, dragged and limited (FitMotion.cpp)
 }
 
 void MainWindow::setAssembled(bool on) {
@@ -256,6 +257,15 @@ void MainWindow::updateFits(bool clashes) {
       myViewport->showPlacements();
       updateFits(false);
     });
+    // Pointed at, it shows what the fit lets its part do; pressed, the fit is
+    // the one selected (its limits come up on the model).
+    connect(chip, &SizeChip::pointedAt, this, [this, i](bool on) {
+      if (build::busy()) return;
+      hoverFit(on && i < myFitValues.size() ? myFitValues[i].fit : 0);
+    });
+    connect(chip, &SizeChip::pressed, this, [this, i] {
+      if (!build::busy() && i < myFitValues.size()) selectFit(myFitValues[i].fit);
+    }, Qt::QueuedConnection);
     myFitChips.push_back(chip);
   }
   for (std::size_t i = 0; i < myFitChips.size(); ++i) {
@@ -294,6 +304,7 @@ void MainWindow::updateFits(bool clashes) {
     if (!n && myClashShown) showClash(false);
     else if (myClashShown && clashes) showClash(true);
   }
+  updateMotion();          // what the fit pointed at or selected allows, and its limits (FitMotion.cpp)
   placeFits();
 }
 
@@ -311,9 +322,9 @@ void MainWindow::placeFits() {
   for (std::size_t i = 0; i < myFitValues.size() && i < myFitChips.size(); ++i) {
     SizeChip* chip = myFitChips[i];
     if (!chip->isVisibleTo(myViewport)) continue;
-    // Just under the reference it turns or slides about, which stays in sight.
+    // Under the reference it turns or slides about, clear of the arrow drawn there.
     const QPointF at = myViewport->toScreen(myFitValues[i].at);
-    QRect r(QPoint(int(at.x()) - chip->width() / 2, int(at.y()) + 14), chip->size());
+    QRect r(QPoint(int(at.x()) - chip->width() / 2, int(at.y()) + 52), chip->size());
     for (int tries = 0; tries < 6; ++tries) {
       bool clash = false;
       for (const QRect& t : taken) if (t.adjusted(-4, -4, 4, 4).intersects(r)) { r.moveTop(t.bottom() + 6); clash = true; }
@@ -326,6 +337,7 @@ void MainWindow::placeFits() {
     if (chip->pos() != r.topLeft()) chip->move(r.topLeft());
     chip->raise();
   }
+  placeFitLimits();
 }
 
 bool MainWindow::previewFitValue(std::size_t index, const QString& text) {

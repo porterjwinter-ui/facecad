@@ -11,6 +11,8 @@
 #include <QMouseEvent>
 #include <QMutex>
 #include <QThread>
+
+#include <cstdlib>
 #include <QTimer>
 #include <QWaitCondition>
 #include <QWidget>
@@ -26,6 +28,10 @@ constexpr int kQuietMs = 8;
 // for when it ends rather than swallowed: until it has been on show long
 // enough to have been seen (the timeline shows it after 150 ms).
 constexpr int kGraceMs = 400;
+// A rebuild that has run this long can be walked away from: the window's
+// close asked a second time ends the program where it stands.
+constexpr int kStuckMs = 3000;
+int gClosesAsked = 0;
 }  // namespace
 
 namespace build {
@@ -164,6 +170,7 @@ void BuildRunner::run(const std::function<void()>& job) {
   myWaiting = true;
   mySwallowed = 0;
   myKeptButtons = Qt::NoButton;
+  gClosesAsked = 0;
   mySince.start();
   if (myViewport) myViewport->setBuilding(true);
   myWorker->post(&job);
@@ -174,7 +181,13 @@ void BuildRunner::run(const std::function<void()>& job) {
     myLoop = &loop;
     // (A wake-up left over from the rebuild before this one ends the loop
     // early: it is turned again until this one's job is done.)
-    while (!myWorker->done()) loop.exec();
+    // (And should the loop not turn at all -- the application told to quit
+    // makes every loop return at once -- the worker is waited for a few
+    // milliseconds at a time, not spun on.)
+    while (!myWorker->done()) {
+      loop.exec();
+      if (!myWorker->done()) myWorker->waitDone(5);
+    }
     myLoop = nullptr;
     emit finished();
   }
@@ -455,6 +468,10 @@ bool BuildRunner::eventFilter(QObject* o, QEvent* e) {
       return true;
     case QEvent::Close: {
       // Closed when the rebuild is over (and asked then whether to save).
+      // Asked again of one that is not getting there: nothing can be saved
+      // of a design the worker has, and the window must always close.
+      if (++gClosesAsked > 1 && mySince.elapsed() > kStuckMs) std::_Exit(1);
+      if (gClosesAsked > 1) { e->ignore(); return true; }
       Kept k;
       k.to = o;
       k.close = true;

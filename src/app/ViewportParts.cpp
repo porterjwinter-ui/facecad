@@ -14,6 +14,12 @@
 
 #include "Refs.hpp"
 #include "SketchSession.hpp"
+#include "Theme.hpp"
+
+#include <QGuiApplication>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPolygonF>
 
 #include <BRep_Builder.hxx>
 #include <TopExp.hxx>
@@ -21,6 +27,7 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 
+#include <algorithm>
 #include <cmath>
 
 bool Viewport::placing() const {
@@ -112,4 +119,137 @@ TopoDS_Shape Viewport::asModelled(const TopoDS_Shape& shownCell) const {
   // The location put on it is taken off again: what is left is the cell of
   // the model itself, location and all.
   return shownCell.Moved(myMoves[std::size_t(at)].by.Inverted());
+}
+
+// ------------------------------------------------------ dragging a part
+
+// A left press on the model has begun to move, with no command running: is
+// it on a body, and does whoever moves parts (the window) take it?
+bool Viewport::partDragBegins(const QPointF& now) {
+  if (!myPartBegin || myPickHandler || myBuilding || !placing() || myAis.IsNull()) return false;
+  // Shift or Ctrl held is the selection box adding to what is selected.
+  if (QGuiApplication::keyboardModifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier)) return false;
+  fc::ElementKey k;
+  if (!pickAt(myPress.x(), myPress.y(), k)) return false;
+  fc::ElementKey body;
+  if (refs::isBody(k)) body = k;
+  else if (!bodyOf(k, body)) return false;
+  return myPartBegin(body.feature, myDetectPoint, myPress, now);
+}
+
+// ------------------------------------------- what a fit lets its part do
+
+namespace {
+constexpr double kArcPx = 64.0;        // how far out a turn's arrow is drawn
+constexpr double kOpenTurn = M_PI / 3;  // how far each way it reaches with no limit
+constexpr double kOpenSlidePx = 48.0;  // and a slide's
+}  // namespace
+
+bool Viewport::motionPath(const MotionMark& m, int slot, MotionPath& out) const {
+  out = MotionPath();
+  const bool turn = slot == 0;
+  if (turn ? (m.kind != 2 && m.kind != 3) : (m.kind != 1 && m.kind != 3)) return false;
+  const double px = std::max(pixelSize(), 1e-9);
+  out.stopLo = m.hasMin[slot];
+  out.stopHi = m.hasMax[slot];
+  double lo = 0, hi = 0;
+  const double now = m.now[slot];
+  if (turn) {
+    lo = m.hasMin[0] ? m.min[0] : now - kOpenTurn;
+    hi = m.hasMax[0] ? m.max[0] : now + kOpenTurn;
+    // (A range of a whole turn or more is drawn as all but a gap.)
+    if (hi - lo > 2 * M_PI - 0.5) { const double mid = (lo + hi) / 2; lo = mid - (M_PI - 0.25); hi = mid + (M_PI - 0.25); }
+  } else {
+    lo = m.hasMin[1] ? m.min[1] : now - kOpenSlidePx * px;
+    hi = m.hasMax[1] ? m.max[1] : now + kOpenSlidePx * px;
+  }
+  if (hi < lo) std::swap(lo, hi);
+  const gp_Vec z(m.axis), x(m.ref), y = z.Crossed(x);
+  auto at = [&](double v) {
+    if (!turn) return toScreen(m.at.Translated(z * v));
+    const double r = kArcPx * px;
+    return toScreen(m.at.Translated(x * (r * std::cos(v)) + y * (r * std::sin(v))));
+  };
+  const int n = turn ? std::max(8, int(std::ceil((hi - lo) / (M_PI / 36)))) : 1;
+  for (int i = 0; i <= n; ++i) out.pts.push_back(at(lo + (hi - lo) * i / n));
+  out.now = at(std::clamp(now, lo, hi));
+  return true;
+}
+
+bool Viewport::motionEnd(std::size_t i, int slot, bool most, QPointF& out) const {
+  if (i >= myMotionMarks.size() || slot < 0 || slot > 1) return false;
+  MotionPath path;
+  if (!motionPath(myMotionMarks[i], slot, path) || path.pts.size() < 2) return false;
+  out = most ? path.pts.back() : path.pts.front();
+  return true;
+}
+
+void Viewport::paintMotion(QPainter& p) {
+  if (myMotionMarks.empty() || myBuilding) return;
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  auto unit = [](const QPointF& v) {
+    const double len = std::hypot(v.x(), v.y());
+    return len > 1e-6 ? v / len : QPointF(1, 0);
+  };
+  for (const MotionMark& m : myMotionMarks) {
+    const QPointF c = toScreen(m.at);
+    if (m.kind == 0) {
+      // Fixed: a small lock, where the two are held together.
+      const QColor ink(theme::kAccent);
+      p.setPen(QPen(ink, 2.0, Qt::SolidLine, Qt::RoundCap));
+      p.setBrush(Qt::NoBrush);
+      p.drawArc(QRectF(c.x() - 5, c.y() - 13, 10, 12), 0, 180 * 16);
+      p.drawLine(QPointF(c.x() - 5, c.y() - 7), QPointF(c.x() - 5, c.y() - 4));
+      p.drawLine(QPointF(c.x() + 5, c.y() - 7), QPointF(c.x() + 5, c.y() - 4));
+      p.setPen(Qt::NoPen);
+      p.setBrush(ink);
+      p.drawRoundedRect(QRectF(c.x() - 8, c.y() - 4, 16, 12), 3, 3);
+      continue;
+    }
+    for (int slot = 0; slot < 2; ++slot) {
+      MotionPath path;
+      if (!motionPath(m, slot, path) || path.pts.size() < 2) continue;
+      const QColor ink(m.held[slot] ? theme::kError : theme::kAccent);
+      // The axis itself, faint, for a turn: what it goes round.
+      if (slot == 0) {
+        QColor faint = ink;
+        faint.setAlpha(110);
+        p.setPen(QPen(faint, 1.2, Qt::DashLine));
+        const double reach = 30 * std::max(pixelSize(), 1e-9);
+        p.drawLine(toScreen(m.at.Translated(gp_Vec(m.axis) * -reach)), toScreen(m.at.Translated(gp_Vec(m.axis) * reach)));
+      }
+      // The arrow: under it a pale line, so it reads over the model's edges.
+      QPainterPath line;
+      line.moveTo(path.pts.front());
+      for (std::size_t i = 1; i < path.pts.size(); ++i) line.lineTo(path.pts[i]);
+      QColor under(theme::kSurface);
+      under.setAlpha(190);
+      p.setBrush(Qt::NoBrush);
+      p.setPen(QPen(under, 5.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      p.drawPath(line);
+      p.setPen(QPen(ink, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      p.drawPath(line);
+      // Each end: an arrow head, and across it a tick where a limit stops it.
+      const std::size_t last = path.pts.size() - 1;
+      const QPointF heads[2] = {path.pts.front(), path.pts.back()};
+      const QPointF outward[2] = {unit(path.pts[0] - path.pts[1]), unit(path.pts[last] - path.pts[last - 1])};
+      const bool stops[2] = {path.stopLo, path.stopHi};
+      for (int e = 0; e < 2; ++e) {
+        const QPointF along = outward[e], side(-along.y(), along.x());
+        p.setPen(Qt::NoPen);
+        p.setBrush(ink);
+        p.drawPolygon(QPolygonF({heads[e] + along * 2, heads[e] - along * 10 + side * 4.5, heads[e] - along * 10 - side * 4.5}));
+        if (stops[e]) {
+          p.setPen(QPen(ink, 2.6, Qt::SolidLine, Qt::RoundCap));
+          p.drawLine(heads[e] + along * 3 + side * 8, heads[e] + along * 3 - side * 8);
+        }
+      }
+      // Where it is now.
+      p.setPen(QPen(QColor(theme::kSurface), 1.6));
+      p.setBrush(ink);
+      p.drawEllipse(path.now, 4.5, 4.5);
+    }
+  }
+  p.restore();
 }

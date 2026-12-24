@@ -1,5 +1,7 @@
 #pragma once
 #include <QByteArray>
+#include <QPointF>
+#include <QSize>
 #include <QString>
 
 class QWidget;
@@ -16,4 +18,15 @@ struct CanvasSpec {
 };
 
 // `requireImage`: a new canvas must have a picture; an edit may keep its own.
-bool askCanvas(QWidget* parent, CanvasSpec& spec, bool requireImage);
+// `calibrate`: open the calibration straight away (the picture must be there).
+bool askCanvas(QWidget* parent, CanvasSpec& spec, bool requireImage, bool calibrate = false);
+
+// Calibration: `p1` and `p2` are pixels of a picture `px` big (top-down, as
+// QImage has them) that are `distance` mm apart. The canvas is scaled so they
+// are, with p1 staying where it is on the plane - or put on the origin with
+// `atOrigin`. `level` turns the canvas so the line p1-p2 runs along the
+// plane's first axis.
+CanvasSpec calibrated(const CanvasSpec& spec, QSize px, QPointF p1, QPointF p2, double distance,
+                      bool level, bool atOrigin);
+// Where pixel `p` of the picture sits on the plane, in mm.
+QPointF canvasPoint(const CanvasSpec& spec, QSize px, QPointF p);

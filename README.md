@@ -21,6 +21,11 @@ What is in it:
   edges that survive rebuilds, so later features keep hold of what they were
   made on;
 - a timeline with rollback, suppress, reorder and edit; parameters; undo;
+- an AI column that works on the design with the app's own commands: through
+  Claude Code, Codex or another agent installed on the computer, or an API key;
+  speech is written down on the computer itself ([docs/AI.md](docs/AI.md));
+- plugins: programs in any language that change the design
+  ([docs/PLUGINS.md](docs/PLUGINS.md));
 - STEP, IGES, BREP and STL in; STEP and STL out; DXF and SVG for sketches;
 - kernel modules that the interface is still being built on: triangle meshes
   (repair, reduce, remesh, cut; STL, OBJ, PLY, 3MF, GLB and USD files),
@@ -78,7 +83,9 @@ micromamba run -n facecad cmake --build build
 micromamba run -n facecad ctest --test-dir build --output-on-failure -E "ui|python|stress|review|thread"
 ```
 
-The program is then `build/src/app/facecad`.
+The app is then `build/src/app/facecad.app`: open it from the Finder, or with
+`open build/src/app/facecad.app`. It uses the libraries of the micromamba
+environment, so keep that.
 
 ### Windows
 
@@ -116,7 +123,7 @@ to stop, as on Linux, but is not forced to: see `src/kernel/Document.cpp`.
                    timeline, file formats, meshes, drawings, parts, machining
     src/app/       the Qt application
     src/python/    a small Python module over the kernel (optional)
-    third_party/   planegcs, the constraint solver from FreeCAD
+    third_party/   planegcs, the constraint solver from FreeCAD; whisper.cpp, speech to text
     tests/         one program per area; `ctest` runs them
     gate/          the experiments the design decisions were taken from
 
@@ -128,4 +135,5 @@ later version. See [LICENSE](LICENSE). It comes with no warranty.
 
 `third_party/planegcs` is from [FreeCAD](https://www.freecad.org) (LGPL-2.1 or
 later, (c) the FreeCAD authors); the fonts in `src/app/fonts` are IBM Plex
-(SIL Open Font License 1.1). See [THIRD-PARTY.md](THIRD-PARTY.md).
+(SIL Open Font License 1.1); `third_party/whisper` is whisper.cpp with a
+Whisper model (MIT) and miniaudio (public domain or MIT-0). See [THIRD-PARTY.md](THIRD-PARTY.md).
